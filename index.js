@@ -1,0 +1,1209 @@
+/**
+ * Catálogo automotivo — aplicação estática, sem dependências.
+ * Coloque index.html, index.js e catalogo_carros.json no mesmo diretório.
+ * GitHub Pages: use <script type="module" src="./index.js"></script>.
+ *
+ * Votos são locais, por UID. A importação mescla registros por UID + modelo,
+ * usando os timestamps. O UID do navegador nunca é substituído na importação.
+ */
+const DATA_URL = new URL("./catalogo_carros.json", import.meta.url);
+const STORAGE = {
+  uid: "catalogo_carros.uid.v1",
+  votes: "catalogo_carros.votes.v1"
+};
+const VOTE_FORMAT = "catalogo-carros-votes";
+const VERSION = 1;
+const CATEGORIES = [
+  { key: "original", label: "Original" },
+  { key: "films", label: "Filmes" },
+  { key: "bodykits", label: "Bodykits" },
+  { key: "otherModifications", label: "Projetos" }
+];
+const CATEGORY_LABELS = Object.fromEntries(CATEGORIES.map(x => [x.key, x.label]));
+const DECISIONS = new Set(["approved", "rejected", "cleared"]);
+const DECISION_LABEL = { approved: "Aprovado", rejected: "Reprovado", cleared: "Pendente" };
+const DATE_MIN = "1970-01-01T00:00:00.000Z";
+const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
+const collator = new Intl.Collator("pt-BR", { sensitivity: "base", numeric: true });
+const number = new Intl.NumberFormat("pt-BR");
+let app = document.querySelector("#catalog-app");
+if (!app) {
+  app = document.createElement("main");
+  app.id = "catalog-app";
+  document.body.append(app);
+}
+app.classList.add("catalog-app");
+
+const style = document.createElement("style");
+style.id = "catalog-app-style";
+style.textContent = `
+  :root {
+    color-scheme:dark;
+    --bg:#11171d; --surface:#1a232c; --surface2:#222e39; --border:#35424f;
+    --text:#f3f5f7; --sub:#a9b8c5; --muted:#8194a6; --accent:#61d9d1;
+    --accent-dark:#153e40; --green:#73e2a6; --green-bg:#123a2b;
+    --red:#ff9698; --red-bg:#471f29; --amber:#f5cb7d; --amber-bg:#473821;
+    --radius:12px;
+  }
+  *,*::before,*::after{box-sizing:border-box}
+  [hidden]{display:none!important}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+  button,input,select{font:inherit}
+  button,input,select,a{-webkit-tap-highlight-color:transparent}
+  button{cursor:pointer}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-visible{
+    outline:2px solid var(--accent);outline-offset:3px
+  }
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  h1,h2,h3,p{margin:0}
+  .catalog-app{min-height:100vh}
+  .shell{max-width:1480px;margin:0 auto;padding:0 28px}
+  .app-header{background:#151d25;border-bottom:1px solid var(--border)}
+  .topbar{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-top:16px;padding-bottom:16px;flex-wrap:wrap}
+  .identity-title{display:flex;align-items:center;gap:11px;min-width:220px}
+  .mark{height:39px;width:39px;border-radius:11px;display:grid;place-items:center;background:var(--accent);color:#102327;font-weight:900;font-size:19px;flex:none;letter-spacing:-1px}
+  .identity-title h1{font-size:20px;line-height:1.15;letter-spacing:-.45px;font-weight:750}
+  .identity-title p{color:var(--sub);font-size:12px;margin-top:4px}
+  .header-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+  .button{border:1px solid var(--border);background:var(--surface);color:var(--text);padding:8px 12px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;gap:7px;font-weight:600;line-height:1.3;min-height:36px}
+  .button:hover:not(:disabled){background:var(--surface2);border-color:#596c7c}
+  .button.primary{background:var(--accent);border-color:var(--accent);color:#10282a}
+  .button.primary:hover:not(:disabled){background:#9be7df;color:#10282a}
+  .button.subtle{background:transparent}
+  .button.icon{padding:8px 11px;min-width:38px;font-size:19px;line-height:1}
+  .button.small{padding:6px 9px;min-height:31px;font-size:12px}
+  .profile-button{max-width:200px}
+  .profile-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .profile-dot{width:8px;height:8px;flex:none;border-radius:50%;background:var(--accent)}
+  .status-strip{border-top:1px solid #293540;display:flex;align-items:center;gap:20px;padding-top:10px;padding-bottom:10px;flex-wrap:wrap;color:var(--sub);font-size:13px}
+  .status-strip strong{color:var(--text);font-variant-numeric:tabular-nums}
+  .status-strip .green,.green{color:var(--green)}
+  .status-strip .red,.red{color:var(--red)}
+  .status-strip .spacer{flex:1}
+  .status-strip .storage-note{font-size:12px;color:var(--muted)}
+  .progress-meter{height:5px;display:flex;overflow:hidden;background:#34424e;border-radius:5px;min-width:70px}
+  .progress-meter .yes{background:var(--green)}
+  .progress-meter .no{background:var(--red)}
+  .global-progress{width:120px}
+  .storage-warning{padding:10px 14px;border:1px solid #8d6834;background:#382c1c;color:#fce2ad;border-radius:8px;margin:15px 0;line-height:1.4}
+  .content{padding-top:24px;padding-bottom:48px}
+  .page-top{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:17px;flex-wrap:wrap}
+  .page-top h2{font-size:27px;letter-spacing:-.6px;font-weight:750}
+  .page-top p{color:var(--sub);margin-top:4px;font-size:13px}
+  .search{display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface);padding:0 11px;min-height:39px;min-width:220px}
+  .search svg{color:var(--muted);flex:none}
+  .search input{border:0;background:none;color:var(--text);width:100%;min-width:0;padding:8px 0;outline:none}
+  .search input::placeholder{color:var(--muted)}
+  .search:focus-within{border-color:var(--accent)}
+  .search input:focus-visible{outline:none}
+  .search input::-webkit-search-cancel-button{cursor:pointer}
+  .brand-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:10px}
+  .brand-card{display:flex;flex-direction:column;gap:12px;width:100%;text-align:left;background:var(--surface);border:1px solid var(--border);padding:13px;border-radius:var(--radius);color:var(--text);min-height:111px}
+  .brand-card:hover{border-color:var(--accent);background:#202d36;transform:translateY(-1px);transition:transform .15s,border-color .15s}
+  .brand-card .brand-main{display:flex;align-items:center;gap:11px;min-width:0}
+  .brand-icon{width:38px;height:38px;display:grid;place-items:center;background:#2e3b47;border:1px solid #475866;color:#dbebf4;border-radius:9px;flex:none;font-weight:800;font-size:14px;letter-spacing:-.5px}
+  .brand-icon.big{height:48px;width:48px;font-size:18px;border-color:#4b6673}
+  .brand-card .brand-text{flex:1;min-width:0}
+  .brand-card .brand-name{font-weight:700;font-size:15px;line-height:1.25;overflow-wrap:anywhere}
+  .brand-card .brand-count{color:var(--sub);font-size:12px;margin-top:4px}
+  .brand-arrow{color:var(--muted);font-size:20px;line-height:1}
+  .brand-progress-line{display:flex;align-items:center;gap:10px}
+  .brand-progress-line .progress-meter{flex:1}
+  .brand-progress-line span{font-size:11px;color:var(--sub);white-space:nowrap;font-variant-numeric:tabular-nums}
+  .brand-navwrap{position:sticky;top:0;z-index:9;background:var(--bg);border-bottom:1px solid var(--border);margin:-24px 0 18px;padding:13px 0 12px}
+  .brand-nav{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+  .brand-select{background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 12px;max-width:100%;min-width:180px;min-height:36px}
+  .brand-position{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .brand-nav .nav-fill{flex:1}
+  .brand-heading{display:flex;gap:12px;align-items:center}
+  .brand-heading h2{font-size:27px;line-height:1.1}
+  .brand-heading p{margin-top:6px}
+  .model-tools{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;flex-wrap:wrap}
+  .segments{display:flex;align-items:center;gap:4px;background:#141c24;border:1px solid var(--border);border-radius:9px;padding:3px;flex-wrap:wrap}
+  .segments button{background:transparent;border:0;color:var(--sub);padding:7px 11px;border-radius:6px;font-weight:600;white-space:nowrap;font-size:12px}
+  .segments button[aria-pressed=true]{background:var(--surface2);color:var(--text);box-shadow:0 0 0 1px #40525e}
+  .segments button:hover{color:var(--text);background:#273542}
+  .segments button .filter-count{color:var(--muted);margin-left:5px;font-size:11px}
+  .visible-count{color:var(--muted);font-size:12px;margin-left:auto}
+  .model-list{display:flex;flex-direction:column;gap:6px}
+  .model-card{border:1px solid var(--border);border-radius:10px;background:var(--surface);overflow:hidden}
+  .model-card.open{border-color:#537b84}
+  .model-row{display:flex;align-items:center;gap:12px;min-height:70px;padding:9px 11px}
+  .model-title-button{flex:1;min-width:0;padding:3px 4px;text-align:left;background:none;color:var(--text);border:0;display:flex;align-items:center;gap:10px}
+  .model-title-button:hover .model-name{color:var(--accent)}
+  .expand-chevron{display:grid;place-items:center;width:24px;height:24px;flex:none;font-size:20px;color:var(--muted);border:1px solid var(--border);border-radius:6px}
+  .model-title-group{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+  .model-name{font-size:15px;font-weight:700;line-height:1.25;overflow-wrap:anywhere}
+  .model-year{color:var(--sub);font-size:12px;overflow-wrap:anywhere}
+  .row-meta{display:flex;align-items:center;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+  .tag{display:inline-flex;align-items:center;gap:4px;border:1px solid #40515f;border-radius:5px;padding:3px 6px;color:var(--sub);font-size:11px;white-space:nowrap;font-weight:550}
+  .tag.review{color:var(--amber);border-color:#66532f;background:#362e20}
+  .tag.none{color:var(--muted)}
+  .vote-box{display:flex;gap:4px;flex:none;align-items:center}
+  .vote-button{border:1px solid var(--border);background:#19232d;color:var(--sub);padding:7px 9px;min-height:34px;display:inline-flex;align-items:center;justify-content:center;gap:5px;font-weight:650;border-radius:7px;font-size:12px}
+  .vote-button.approve:hover,.vote-button.approve[aria-pressed=true]{background:var(--green-bg);border-color:#479b71;color:var(--green)}
+  .vote-button.reject:hover,.vote-button.reject[aria-pressed=true]{background:var(--red-bg);border-color:#bc6c74;color:var(--red)}
+  .vote-button[aria-pressed=true]{box-shadow:0 0 0 1px currentColor inset}
+  .vote-tally{display:flex;gap:7px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap;justify-content:flex-end}
+  .vote-tally span{font-weight:650}
+  .model-detail{border-top:1px solid var(--border);padding:14px;background:#161e26;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(260px,.9fr);gap:16px}
+  .gallery{min-width:0}
+  .gallery-tabs{padding:0 0 8px;display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+  .gallery-tabs button{border:1px solid var(--border);background:var(--surface);color:var(--sub);padding:6px 8px;border-radius:7px;font-size:12px;white-space:nowrap}
+  .gallery-tabs button[aria-pressed=true]{background:var(--accent-dark);border-color:#4f9697;color:var(--accent)}
+  .gallery-tabs button:hover:not(:disabled){border-color:var(--accent)}
+  .gallery-tabs button[data-filter=review][aria-pressed=true]{background:var(--amber-bg);color:var(--amber);border-color:#987244}
+  .gal-count{color:var(--muted);font-size:11px;margin-left:4px}
+  .image-frame{position:relative;background:linear-gradient(135deg,#edf0f2,#bcc6cf);border:1px solid #4f606b;border-radius:9px;height:265px;display:grid;place-items:center;overflow:hidden}
+  .image-frame img{height:100%;width:100%;object-fit:contain;display:block;min-width:0;min-height:0}
+  .image-frame img[hidden]{display:none}
+  .image-frame .placeholder{color:#43525d;text-align:center;font-weight:650;padding:30px;max-width:320px}
+  .image-frame .placeholder span{font-size:12px;font-weight:400;display:block;margin-top:6px}
+  .image-badges{position:absolute;top:8px;left:9px;display:flex;gap:5px;pointer-events:none;flex-wrap:wrap}
+  .image-badge{background:#15212ae8;border:1px solid #ffffff4f;color:#f3f5f7;padding:4px 7px;font-size:11px;border-radius:5px;backdrop-filter:blur(6px)}
+  .image-badge.review{background:#49391f;color:#ffe4ab;border-color:#8c7246}
+  .gallery-arrow{position:absolute;top:50%;transform:translateY(-50%);border:1px solid #ffffff50;background:#15212ac7;color:white;border-radius:50%;width:36px;height:36px;font-size:24px;display:grid;place-items:center;backdrop-filter:blur(6px)}
+  .gallery-arrow:hover{background:#15212a}
+  .gallery-arrow.prev{left:8px}
+  .gallery-arrow.next{right:8px}
+  .gallery-arrow:disabled{opacity:.2}
+  .gallery-footer{display:flex;align-items:center;gap:9px;padding:9px 0 4px}
+  .image-caption{min-width:0;flex:1}
+  .image-caption strong{display:block;line-height:1.35;font-size:13px;overflow-wrap:anywhere}
+  .image-caption small{display:block;color:var(--sub);font-size:11px;margin-top:2px;overflow-wrap:anywhere}
+  .gallery-index{color:var(--sub);font-size:12px;font-variant-numeric:tabular-nums;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:5px 7px;white-space:nowrap}
+  .gallery-links{display:flex;flex-wrap:wrap;gap:10px;font-size:12px;line-height:1.4}
+  .gallery-thumbs{display:flex;gap:5px;overflow-x:auto;padding:7px 1px 2px;scrollbar-width:thin}
+  .slide-button{flex:0 0 auto;min-width:28px;min-height:27px;border-radius:5px;border:1px solid var(--border);background:var(--surface);color:var(--sub);font-size:11px;font-weight:600}
+  .slide-button[aria-current=true]{color:var(--accent);border-color:var(--accent);background:var(--accent-dark)}
+  .detail-side{min-width:0;display:flex;flex-direction:column;gap:12px}
+  .detail-section{border:1px solid var(--border);background:var(--surface);border-radius:9px;padding:12px}
+  .detail-section h3{font-size:13px;font-weight:750;margin-bottom:9px}
+  .detail-facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;margin:0;font-size:12px}
+  .detail-facts dt{color:var(--sub)}
+  .detail-facts dd{margin:0;overflow-wrap:anywhere;text-align:right}
+  .vote-detail-line{display:flex;justify-content:space-between;gap:8px;margin:7px 0;color:var(--sub);font-size:12px}
+  .voter-list{color:var(--sub);font-size:12px;max-height:135px;overflow:auto;overflow-wrap:anywhere}
+  details.voters-by-model summary{cursor:pointer;color:var(--sub);font-size:12px}
+  details.voters-by-model p{margin-top:5px}
+  .references{display:flex;flex-direction:column;gap:12px}
+  .reference-group h3{font-size:12px;color:var(--sub);margin:0 0 5px;display:flex;justify-content:space-between}
+  .reference-group>.none-text{font-size:12px;color:var(--muted)}
+  .reference-list{display:flex;flex-direction:column;gap:4px}
+  .reference-button{display:flex;align-items:center;justify-content:space-between;gap:9px;text-align:left;background:#1a2630;border:1px solid #354651;border-radius:6px;color:var(--text);padding:7px 8px;font-size:12px;width:100%}
+  .reference-button:hover{border-color:var(--accent)}
+  .reference-button .reference-name{font-weight:550;overflow-wrap:anywhere}
+  .reference-button .reference-count{font-size:10px;color:var(--sub);flex:none;max-width:84px;text-align:right;line-height:1.3}
+  .ref-related{color:var(--amber);font-size:11px;font-weight:400}
+  .empty{border:1px dashed var(--border);border-radius:10px;padding:32px 16px;text-align:center;color:var(--sub)}
+  .empty strong{color:var(--text);display:block;margin-bottom:6px}
+  .app-footer{color:var(--muted);font-size:12px;padding-top:18px;padding-bottom:28px;border-top:1px solid var(--border)}
+  .dialog{padding:0;background:var(--surface);color:var(--text);border:1px solid #57697a;border-radius:14px;max-width:min(96vw,540px);width:100%;box-shadow:0 24px 80px #0009}
+  .dialog.report-dialog{max-width:min(96vw,800px)}
+  .dialog::backdrop{background:#050a0fb8;backdrop-filter:blur(3px)}
+  .dialog-head{padding:20px 22px 14px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:flex-start;gap:14px}
+  .dialog-head h2{font-size:21px;letter-spacing:-.35px}
+  .dialog-head p{font-size:13px;color:var(--sub);margin-top:5px}
+  .dialog-content{padding:17px 22px;max-height:65vh;overflow-y:auto}
+  .dialog-content label{font-weight:650;display:block;margin-bottom:7px}
+  .dialog-content input[type=text]{background:#141d26;border:1px solid #4b5d6c;padding:10px 12px;color:var(--text);border-radius:8px;width:100%;min-height:40px}
+  .dialog-actions{padding:13px 22px 20px;display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+  .dialog-actions .dialog-fill{flex:1}
+  .identity-caption{font-size:12px;color:var(--sub);margin-top:12px;line-height:1.5}
+  .uid-display{font:11px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere;color:var(--muted);margin-top:8px;display:block}
+  .report-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:14px}
+  .report-stat{border:1px solid var(--border);border-radius:8px;background:#17222b;padding:12px}
+  .report-stat small{font-size:12px;color:var(--sub)}
+  .report-stat strong{display:block;font-size:23px;margin-top:4px;font-variant-numeric:tabular-nums}
+  .table-wrap{overflow:auto;border:1px solid var(--border);border-radius:8px}
+  .report-table{border-collapse:collapse;width:100%;min-width:470px}
+  .report-table th,.report-table td{padding:9px 12px;border-bottom:1px solid var(--border);font-size:12px;text-align:right;font-variant-numeric:tabular-nums}
+  .report-table tr:last-child td{border-bottom:0}
+  .report-table th{background:#263541;color:var(--sub);font-weight:650;white-space:nowrap}
+  .report-table td:first-child,.report-table th:first-child{text-align:left}
+  .report-table td:first-child{max-width:205px;overflow-wrap:anywhere}
+  .report-table td small{display:block;color:var(--muted);font-size:10px;font-family:ui-monospace,monospace;word-break:break-all}
+  .toast-root{position:fixed;bottom:16px;right:16px;left:auto;z-index:1000;display:flex;flex-direction:column;gap:6px;max-width:min(420px,calc(100% - 32px))}
+  .toast{background:#283d49;color:var(--text);border:1px solid #557b8b;border-radius:9px;padding:11px 13px;box-shadow:0 7px 20px #0005;font-size:13px;overflow-wrap:anywhere}
+  .toast.error{background:#42232c;border-color:#91606b}
+  .load-state{padding:32px;color:var(--sub);text-align:center}
+  @media(max-width:900px){
+    .shell{padding-left:18px;padding-right:18px}
+    .model-detail{grid-template-columns:minmax(0,1fr) minmax(230px,.85fr)}
+    .row-meta .tag:nth-child(n+3){display:none}
+    .vote-button .decision-text{display:none}
+    .vote-button{min-width:36px}
+  }
+  @media(max-width:650px){
+    .shell{padding-left:12px;padding-right:12px}
+    .topbar{gap:12px;padding-top:12px;padding-bottom:12px}
+    .identity-title{min-width:0}
+    .identity-title h1{font-size:18px}
+    .header-actions{width:100%;gap:5px}
+    .header-actions>.button{font-size:11px;padding:7px 8px;min-height:33px;flex:1;white-space:nowrap}
+    .profile-button{max-width:none}
+    .status-strip{gap:12px;font-size:11px}
+    .status-strip .storage-note,.global-progress{display:none}
+    .status-strip .spacer{display:none}
+    .content{padding-top:17px}
+    .page-top{align-items:stretch;gap:10px}
+    .page-top h2,.brand-heading h2{font-size:22px}
+    .page-top .search{width:100%}
+    .brand-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+    .brand-card{min-height:100px;gap:10px;padding:10px}
+    .brand-card .brand-main{gap:8px}
+    .brand-icon{width:31px;height:31px;font-size:12px;border-radius:7px}
+    .brand-card .brand-name{font-size:12px}
+    .brand-card .brand-count{font-size:11px}
+    .brand-arrow{display:none}
+    .brand-progress-line{gap:5px}
+    .brand-progress-line span{font-size:10px}
+    .brand-navwrap{margin:-17px 0 12px;padding:9px 0 9px}
+    .brand-nav{gap:5px}
+    .brand-nav .button{font-size:11px;padding:7px 8px;min-height:33px}
+    .brand-nav .button.icon{font-size:17px;min-width:32px}
+    .brand-select{min-width:0;flex:1;font-size:12px;padding:7px 5px;min-height:33px}
+    .brand-nav .nav-fill,.brand-position{display:none}
+    .model-tools{gap:7px}
+    .model-tools .search{width:100%;min-width:0}
+    .segments{width:100%;justify-content:space-between}
+    .segments button{font-size:11px;padding:6px 7px}
+    .segments button .filter-count{margin-left:3px;font-size:10px}
+    .model-row{gap:5px;flex-wrap:wrap;padding:7px 8px}
+    .model-title-button{flex-basis:68%;gap:6px;padding-left:0}
+    .model-title-group{gap:3px}
+    .model-name{font-size:14px}
+    .model-year{font-size:11px}
+    .model-title-button .expand-chevron{width:21px;height:21px;font-size:16px}
+    .row-meta{order:3;flex:1;justify-content:flex-start;padding-left:27px;gap:4px;flex-wrap:wrap}
+    .row-meta .tag:nth-child(n+3){display:inline-flex}
+    .tag{font-size:10px;padding:2px 4px}
+    .vote-box{margin-left:auto}
+    .vote-button{min-height:32px;padding:6px 9px;min-width:33px}
+    .vote-tally{order:4;justify-content:flex-end}
+    .model-detail{grid-template-columns:1fr;padding:9px;gap:10px}
+    .image-frame{height:210px}
+    .gallery-tabs{gap:4px}
+    .gallery-tabs button{font-size:11px;padding:5px 6px}
+    .detail-side{gap:8px}
+    .dialog-head{padding:15px 15px 12px}
+    .dialog-content{padding:14px 15px}
+    .dialog-actions{padding:12px 15px 15px}
+    .toast-root{bottom:10px;right:10px;left:10px;max-width:unset}
+  }
+  @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
+`;
+document.head.append(style);
+
+// DOM helpers: catalogue and imported data are always inserted as text, never HTML.
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value;
+    else if (key === "on") Object.entries(value).forEach(([event, fn]) => node.addEventListener(event, fn));
+    else if (key === "dataset") Object.entries(value).forEach(([k, v]) => node.dataset[k] = String(v));
+    else if (key === "style") Object.assign(node.style, value);
+    else if (key === "checked" || key === "disabled" || key === "hidden") node[key] = Boolean(value);
+    else node.setAttribute(key, value === true ? "" : String(value));
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+function btn(text, action, extra = {}) {
+  return el("button", { type: "button", class: "button", ...extra, on: { click: action } }, text);
+}
+function svgIcon(name, size = 16) {
+  const paths = {
+    search: ["M21 21l-4.4-4.4", "M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0z"],
+    check: ["M5 12l4 4L19 6"],
+    x: ["M6 6l12 12M18 6 6 18"],
+    download: ["M12 3v12m-5-5 5 5 5-5", "M4 16v4h16v-4"],
+    upload: ["M12 17V5m-5 5 5-5 5 5", "M4 16v4h16v-4"],
+    chart: ["M4 20h16M6 17V9m6 8V4m6 13v-6"],
+    user: ["M20 21v-2a5 5 0 0 0-5-5H9a5 5 0 0 0-5 5v2", "M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"]
+  };
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  for (const [k, v] of Object.entries({ width: size, height: size, viewBox: "0 0 24 24", fill:"none", stroke:"currentColor", "stroke-width":2, "stroke-linecap":"round", "stroke-linejoin":"round", "aria-hidden":"true" })) svg.setAttribute(k, v);
+  for (const d of paths[name] ?? []) {
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", d); svg.append(path);
+  }
+  return svg;
+}
+const normalize = v => String(v ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+const now = () => new Date().toISOString();
+const fmt = n => number.format(n);
+const validUid = uid => typeof uid === "string" && /^[A-Za-z0-9_-]{8,128}$/.test(uid);
+const asArray = x => Array.isArray(x) ? x : [];
+function safeURL(value) {
+  try { const url = new URL(value); return ["https:", "http:"].includes(url.protocol) ? url.href : null; }
+  catch { return null; }
+}
+function uuid() {
+  if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (globalThis.crypto?.getRandomValues) crypto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  bytes[6] = bytes[6] & 15 | 64; bytes[8] = bytes[8] & 63 | 128;
+  const s = [...bytes].map(n => n.toString(16).padStart(2, "0")).join("");
+  return [s.slice(0,8),s.slice(8,12),s.slice(12,16),s.slice(16,20),s.slice(20)].join("-");
+}
+let storageOK = true;
+let storageMessage = "";
+function storageGet(key) {
+  try { return localStorage.getItem(key); }
+  catch {
+    storageOK = false;
+    storageMessage = "O armazenamento local está bloqueado. Exporte seus votos antes de fechar a página.";
+    return null;
+  }
+}
+function storageSet(key, value) {
+  try { localStorage.setItem(key, value); return true; }
+  catch {
+    storageOK = false;
+    storageMessage = "Não foi possível salvar neste navegador. Os votos permanecem nesta sessão; exporte-os antes de sair.";
+    return false;
+  }
+}
+// Generate an installation identity at first access, independently of the name or imported votes.
+let activeUid = storageGet(STORAGE.uid);
+if (!validUid(activeUid)) {
+  activeUid = uuid();
+  storageSet(STORAGE.uid, activeUid);
+}
+
+let catalogue = null;
+let carById = new Map();
+let brandMap = new Map();
+let brands = [];
+let voters = new Map(); // uid -> {uid, name, nameUpdatedAt, votes: Map(carId -> record)}
+let aggregate = new Map(); // carId -> { approved, rejected, approvedBy, rejectedBy }
+let summaries = new Map();
+let view = { brand: null, carId: null, brandSearch: "", modelSearch: "", filter: "all", gallery: null };
+let pendingVote = null;
+let currentOpen = null;
+let profileDialog = null;
+let reportDialog = null;
+let page = null, headerStats = null, headerProfile = null, toastRoot = null, warning = null;
+let brandNodes = new Map(), modelNodes = new Map();
+let storageReady = false;
+
+function emptyVoter(uid) {
+  return { uid, name: "", nameUpdatedAt: DATE_MIN, votes: new Map() };
+}
+function currentVoter() {
+  if (!voters.has(activeUid)) voters.set(activeUid, emptyVoter(activeUid));
+  return voters.get(activeUid);
+}
+function decisionFor(carId) {
+  const d = currentVoter().votes.get(carId)?.decision;
+  return d === "approved" || d === "rejected" ? d : "cleared";
+}
+function dateValue(value) {
+  if (typeof value !== "string" || value.length > 40) return null;
+  const t = Date.parse(value);
+  if (!Number.isFinite(t) || t < 0) return null;
+  return new Date(t).toISOString();
+}
+function cleanName(name) {
+  return typeof name === "string" ? name.trim().slice(0, 100) : "";
+}
+const tieRank = { approved: 1, rejected: 2, cleared: 3 };
+function isNewer(a, b) {
+  if (!b) return true;
+  if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt;
+  return tieRank[a.decision] > tieRank[b.decision];
+}
+function serializeVoter(v) {
+  return {
+    uid: v.uid, name: v.name, nameUpdatedAt: v.nameUpdatedAt,
+    votes: [...v.votes.values()].sort((a,b) => collator.compare(a.carId,b.carId))
+  };
+}
+function makePayload(scope, selected) {
+  return {
+    format: VOTE_FORMAT,
+    schemaVersion: VERSION,
+    scope,
+    exportedAt: now(),
+    exportedBy: activeUid,
+    catalog: { id: "catalogo-carros", carCount: carById.size, schemaVersion: catalogue?.schemaVersion ?? null },
+    voters: selected.map(serializeVoter)
+  };
+}
+function parsePayload(payload, { strict = true } = {}) {
+  if (!payload || payload.format !== VOTE_FORMAT || payload.schemaVersion !== VERSION || !Array.isArray(payload.voters)) {
+    throw new Error("Formato incompatível: utilize um JSON exportado por este catálogo.");
+  }
+  if (payload.voters.length > 10000) throw new Error("O arquivo contém identidades demais.");
+  const incoming = []; let unknown = 0, invalid = 0;
+  for (const raw of payload.voters) {
+    if (!raw || !validUid(raw.uid) || !Array.isArray(raw.votes)) {
+      if (strict) throw new Error("O arquivo possui uma identidade inválida.");
+      invalid++; continue;
+    }
+    const name = cleanName(raw.name);
+    if (!name && strict) throw new Error("Há uma pessoa sem identificação no arquivo.");
+    const item = emptyVoter(raw.uid);
+    item.name = name; item.nameUpdatedAt = dateValue(raw.nameUpdatedAt) ?? DATE_MIN;
+    for (const rec of raw.votes) {
+      if (!rec || typeof rec.carId !== "string" || !DECISIONS.has(rec.decision) || !dateValue(rec.updatedAt)) {
+        invalid++; continue;
+      }
+      if (!carById.has(rec.carId)) { unknown++; continue; }
+      const clean = { carId: rec.carId, decision: rec.decision, updatedAt: dateValue(rec.updatedAt) };
+      if (isNewer(clean, item.votes.get(clean.carId))) item.votes.set(clean.carId, clean);
+    }
+    incoming.push(item);
+  }
+  return { incoming, unknown, invalid };
+}
+function mergeVoters(incoming) {
+  let newPeople = 0, changedVotes = 0, changedNames = 0;
+  for (const item of incoming) {
+    let dst = voters.get(item.uid);
+    if (!dst) { dst = emptyVoter(item.uid); voters.set(item.uid, dst); if (item.name) newPeople++; }
+    if (item.name && (!dst.name || item.nameUpdatedAt > dst.nameUpdatedAt ||
+        (item.nameUpdatedAt === dst.nameUpdatedAt && item.name > dst.name))) {
+      dst.name = item.name; dst.nameUpdatedAt = item.nameUpdatedAt; changedNames++;
+    }
+    for (const rec of item.votes.values()) {
+      if (isNewer(rec, dst.votes.get(rec.carId))) {
+        dst.votes.set(rec.carId, rec); changedVotes++;
+      }
+    }
+  }
+  return { newPeople, changedVotes, changedNames };
+}
+function readDisk() {
+  const serialized = storageGet(STORAGE.votes);
+  if (!serialized) return true;
+  try { mergeVoters(parsePayload(JSON.parse(serialized), { strict: false }).incoming); return true; }
+  catch (err) {
+    storageMessage = "Os dados locais anteriores não puderam ser lidos. O arquivo anterior foi preservado; exporte a sessão atual antes de limpar o armazenamento.";
+    storageOK = false;
+    return false;
+  }
+}
+function persist() {
+  if (!storageReady) return false;
+  if (!readDisk()) { updateWarning(); return false; } // do not overwrite corrupt existing data
+  const ok = storageSet(STORAGE.votes, JSON.stringify(makePayload("local", [...voters.values()])));
+  if (ok && storageSet(STORAGE.uid, activeUid)) {
+    storageOK = true;
+    storageMessage = "";
+  }
+  updateWarning();
+  return ok && storageOK;
+}
+function recompute() {
+  aggregate = new Map(); summaries = new Map();
+  for (const v of voters.values()) {
+    const stats = { approved: 0, rejected: 0, pending: 0 };
+    for (const rec of v.votes.values()) {
+      if (rec.decision === "cleared" || !carById.has(rec.carId)) continue;
+      const entry = aggregate.get(rec.carId) ?? { approved: 0, rejected: 0, approvedBy: [], rejectedBy: [] };
+      entry[rec.decision]++;
+      entry[rec.decision + "By"].push({ uid: v.uid, name: v.name || "Sem identificação" });
+      aggregate.set(rec.carId, entry); stats[rec.decision]++;
+    }
+    stats.pending = carById.size - stats.approved - stats.rejected;
+    summaries.set(v.uid, stats);
+  }
+}
+function userStats(cars) {
+  let approved = 0, rejected = 0;
+  for (const c of cars) {
+    const d = decisionFor(c.id);
+    if (d === "approved") approved++;
+    else if (d === "rejected") rejected++;
+  }
+  return { approved, rejected, pending: cars.length - approved - rejected };
+}
+function totals(carId) {
+  return aggregate.get(carId) ?? { approved: 0, rejected: 0, approvedBy: [], rejectedBy: [] };
+}
+function identifiedPeople() {
+  return [...voters.values()].filter(v => v.name);
+}
+function toast(msg, type = "") {
+  if (!toastRoot) return;
+  const node = el("div", { class: "toast " + type, role: type === "error" ? "alert" : "status" }, msg);
+  toastRoot.append(node);
+  setTimeout(() => node.remove(), 5200);
+}
+function updateWarning() {
+  if (!warning) return;
+  warning.hidden = storageOK;
+  warning.textContent = storageOK ? "" : storageMessage;
+}
+function vote(carId, target) {
+  if (!carById.has(carId)) return;
+  if (!currentVoter().name) {
+    pendingVote = { carId, target };
+    openProfile(false);
+    return;
+  }
+  readDisk();
+  const decision = decisionFor(carId) === target ? "cleared" : target;
+  const previous = currentVoter().votes.get(carId)?.updatedAt;
+  const timestamp = new Date(Math.max(Date.now(), previous ? Date.parse(previous) + 1 : 0)).toISOString();
+  currentVoter().votes.set(carId, { carId, decision, updatedAt: timestamp });
+  const saved = persist();
+  recompute(); refreshUI({ modelChanged: carId });
+  if (!saved) toast("Voto registrado nesta sessão. Exporte os votos para não perdê-los.", "error");
+}
+function downloadPayload(scope) {
+  readDisk();
+  recompute();
+  const current = currentVoter();
+  if (scope === "individual" && !current.name) { openProfile(false); toast("Identifique-se antes de exportar seus votos."); return; }
+  const selected = scope === "individual" ? [current] : identifiedPeople();
+  if (!selected.length) { toast("Ainda não há pessoas identificadas para exportar.", "error"); return; }
+  const payload = makePayload(scope, selected);
+  const slug = normalize(current.name).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "votante";
+  const stamp = now().slice(0,10);
+  const name = scope === "individual" ? `votos-${slug}-${activeUid.slice(0,8)}-${stamp}.json` : `votos-consolidados-${stamp}.json`;
+  const URLObject = URL.createObjectURL(new Blob([JSON.stringify(payload,null,2) + "\n"], {type: "application/json;charset=utf-8"}));
+  const a = el("a", { href: URLObject, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(URLObject), 1000);
+  toast(scope === "individual" ? "Arquivo com seus votos preparado para download." : "Arquivo consolidado preparado para download.");
+}
+async function importFiles(files) {
+  const imported = [];
+  const errors = []; let unknown = 0, invalid = 0, read = 0;
+  for (const file of files) {
+    try {
+      if (file.size > MAX_IMPORT_BYTES) throw new Error("Arquivo excede 25 MB.");
+      const parsed = parsePayload(JSON.parse((await file.text()).replace(/^\uFEFF/, "")));
+      imported.push(...parsed.incoming);
+      unknown += parsed.unknown; invalid += parsed.invalid; read++;
+    } catch (err) { errors.push(`${file.name}: ${err.message}`); }
+  }
+  if (read) {
+    readDisk();
+    const result = mergeVoters(imported);
+    const saved = persist();
+    recompute(); refreshUI({ force: true });
+    const unique = new Set(imported.map(v => v.uid)).size;
+    toast(`${fmt(read)} arquivo(s) importado(s) • ${fmt(unique)} identidade(s) • ${fmt(result.newPeople)} nova(s) • ${fmt(result.changedVotes)} registro(s) atualizado(s).${unknown || invalid ? " " + fmt(unknown + invalid) + " registros desconhecidos ou inválidos ignorados." : ""}${saved ? "" : " Atenção: armazenamento indisponível."}`, saved ? "" : "error");
+  }
+  for (const error of errors.slice(0, 4)) toast(error, "error");
+}
+function chooseImport() {
+  const input = el("input", { type: "file", accept: ".json,application/json", multiple: true, hidden: true });
+  document.body.append(input);
+  input.addEventListener("change", () => { void importFiles([...input.files]); input.remove(); }, { once: true });
+  input.addEventListener("cancel", () => input.remove(), { once: true });
+  input.click();
+}
+
+function createDialog(title, description, extraClass = "") {
+  const dialog = el("dialog", { class: "dialog " + extraClass });
+  const head = el("div", { class: "dialog-head" },
+    el("div", {}, el("h2", {}, title), el("p", {}, description)),
+    btn(svgIcon("x"), () => dialog.close(), { class: "button small subtle", "aria-label": "Fechar" })
+  );
+  const content = el("div", { class: "dialog-content" });
+  const footer = el("div", { class: "dialog-actions" });
+  dialog.append(head, content, footer);
+  document.body.append(dialog);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  return { dialog, content, footer };
+}
+function openProfile(firstVisit = false, edit = false) {
+  if (profileDialog?.open) return;
+  const initial = currentVoter();
+  const { dialog, content, footer } = createDialog(
+    initial.name ? "Sua identificação" : "Identifique-se para votar",
+    initial.name ? "Seu UID permanece o mesmo, mesmo se você editar seu nome." : "Informe um nome para que seus votos possam ser atribuídos a você ao importar os arquivos."
+  );
+  profileDialog = dialog;
+  const form = el("form", { id: "catalog-profile-form" });
+  const label = el("label", { for: "catalog-profile-name" }, "Nome ou apelido");
+  const input = el("input", { id: "catalog-profile-name", type: "text", maxlength: 100, autocomplete: "nickname", required: true, placeholder: "Ex.: Allan" });
+  input.value = initial.name;
+  form.append(label, input, el("p", { class: "identity-caption" }, "A identificação fica neste navegador. Seu UID será incluído nos arquivos exportados."),
+    el("span", { class: "uid-display" }, "UID: " + activeUid));
+  content.append(form);
+  const cancel = btn(initial.name ? "Cancelar" : "Explorar sem votar", () => { pendingVote = null; dialog.close(); }, { class: "button subtle" });
+  const save = el("button", { class: "button primary", type: "submit", form: form.id }, initial.name ? "Salvar nome" : "Começar a votar");
+  footer.append(cancel, save);
+  form.addEventListener("submit", e => {
+    e.preventDefault();
+    const name = cleanName(input.value);
+    if (!name) { input.setCustomValidity("Informe seu nome ou apelido."); input.reportValidity(); return; }
+    input.setCustomValidity("");
+    readDisk();
+    const person = currentVoter();
+    person.name = name;
+    person.nameUpdatedAt = new Date(Math.max(Date.now(), Date.parse(person.nameUpdatedAt) + 1)).toISOString();
+    const saved = persist();
+    recompute(); dialog.close(); refreshUI({ force: true });
+    toast(saved ? "Identificação salva." : "Identificação salva apenas nesta sessão.", saved ? "" : "error");
+    const continuation = pendingVote; pendingVote = null;
+    if (continuation) vote(continuation.carId, continuation.target);
+  });
+  input.addEventListener("input", () => input.setCustomValidity(""));
+  dialog.addEventListener("close", () => { if (profileDialog === dialog) profileDialog = null; if (!currentVoter().name) pendingVote = null; });
+  dialog.showModal();
+  requestAnimationFrame(() => input.focus());
+}
+function renderReport() {
+  if (!reportDialog?.dialog.open) return;
+  const { content } = reportDialog;
+  content.replaceChildren();
+  const people = identifiedPeople().sort((a,b) => a.uid === activeUid ? -1 : b.uid === activeUid ? 1 : collator.compare(a.name,b.name));
+  let y = 0, n = 0;
+  for (const v of people) { const s = summaries.get(v.uid); y += s?.approved || 0; n += s?.rejected || 0; }
+  const stat = (name, value, className = "") => el("div", { class: "report-stat" }, el("small", {}, name), el("strong", { class: className }, fmt(value)));
+  content.append(el("div", { class: "report-stats" }, stat("Pessoas", people.length), stat("Aprovações", y, "green"), stat("Reprovações", n, "red")));
+  if (!people.length) {
+    content.append(el("div", { class: "empty" }, el("strong", {}, "Nenhum votante identificado"), "Identifique-se ou importe o arquivo de outra pessoa."));
+    return;
+  }
+  const table = el("table", { class: "report-table" });
+  table.append(el("thead", {}, el("tr", {}, ...["Votante", "Aprovados", "Reprovados", "Pendentes", "Votos"].map(h => el("th", { scope: "col" }, h)))));
+  const body = el("tbody");
+  for (const v of people) {
+    const s = summaries.get(v.uid) ?? { approved: 0, rejected: 0, pending: carById.size };
+    body.append(el("tr", {},
+      el("td", {}, el("strong", {}, v.name + (v.uid === activeUid ? " (você)" : "")), el("small", { title: v.uid }, v.uid)),
+      el("td", { class: "green" }, fmt(s.approved)), el("td", { class: "red" }, fmt(s.rejected)),
+      el("td", {}, fmt(s.pending)), el("td", {}, fmt(s.approved + s.rejected))
+    ));
+  }
+  table.append(body);
+  content.append(el("div", { class: "table-wrap" }, table),
+    el("p", { class: "identity-caption" }, "A soma considera cada voto de uma pessoa por modelo. Importar o mesmo UID novamente atualiza os registros mais recentes, sem duplicar votos."));
+}
+function openReport() {
+  if (reportDialog?.dialog.open) return;
+  const d = createDialog("Votos por pessoa", "Totais consolidados neste navegador. A identidade de quem importa permanece inalterada.", "report-dialog");
+  reportDialog = d;
+  d.footer.append(btn([svgIcon("upload"), "Importar JSON"], chooseImport), btn([svgIcon("download"), "Exportar consolidados"], () => downloadPayload("consolidated"), { class: "button primary" }));
+  d.dialog.addEventListener("close", () => { if (reportDialog === d) reportDialog = null; });
+  d.dialog.showModal(); renderReport();
+}
+
+function makeSearch(placeholder, value, onInput, label) {
+  const input = el("input", { type: "search", placeholder, "aria-label": label || placeholder, autocomplete: "off" });
+  input.value = value;
+  input.addEventListener("input", () => onInput(input.value));
+  return el("label", { class: "search" }, svgIcon("search"), input);
+}
+function progress(total, yes, no, className = "") {
+  const m = el("div", { class: "progress-meter " + className, role: "img", "aria-label": `${yes} aprovados, ${no} reprovados de ${total}` });
+  m.append(el("span", { class: "yes", style: {width: (total ? 100*yes/total : 0) + "%"} }),
+           el("span", { class: "no", style: {width: (total ? 100*no/total : 0) + "%"} }));
+  return m;
+}
+function brandInitials(brand) {
+  const words = brand.replace(/\s*\([^)]*\)/g,"").trim().split(/[\s-]+/);
+  if (words.length >= 2) return words.slice(0,2).map(s=>s[0]).join("").toUpperCase();
+  return words[0].slice(0,3).toUpperCase();
+}
+function refreshHeader() {
+  const person = currentVoter();
+  headerProfile.replaceChildren(el("span", { class: "profile-dot" }), el("span", {class:"profile-name"}, person.name || "Identificar-se"));
+  const s = summaries.get(activeUid) ?? { approved:0, rejected:0, pending:carById.size };
+  headerStats.replaceChildren(
+    el("span", {}, el("strong", {}, fmt(s.approved + s.rejected)), " / ", fmt(carById.size), " votados"),
+    el("span", {}, el("strong", { class: "green" }, fmt(s.approved)), " aprovados"),
+    el("span", {}, el("strong", { class: "red" }, fmt(s.rejected)), " reprovados"),
+    progress(carById.size,s.approved,s.rejected,"global-progress"),
+    el("span", { class: "spacer" }),
+    el("span", {}, el("strong", {}, fmt(identifiedPeople().length)), " votante(s)"),
+    el("span", { class: "storage-note" }, storageOK ? "Armazenamento local" : "Somente sessão")
+  );
+  updateWarning();
+}
+function buildShell() {
+  const heading = el("div", { class: "identity-title" },
+    el("div", { class: "mark", "aria-hidden":"true" }, "CA"),
+    el("div", {}, el("h1", {}, "Catálogo automotivo"), el("p", {}, `${fmt(brands.length)} marcas · ${fmt(carById.size)} modelos`))
+  );
+  headerProfile = btn("", () => openProfile(false,true), { class: "button profile-button", title: "Editar identificação" });
+  const actions = el("div", { class: "header-actions" },
+    headerProfile,
+    btn([svgIcon("chart"), "Relatório"], openReport),
+    btn([svgIcon("upload"), "Importar"], chooseImport),
+    btn([svgIcon("download"), "Meus votos"], () => downloadPayload("individual"), { class: "button primary", title: "Exportar meus votos em JSON" })
+  );
+  headerStats = el("div", { class: "shell status-strip", "aria-label": "Resumo dos votos" });
+  warning = el("div", { class: "storage-warning", hidden:true, role:"alert" });
+  const header = el("header", { class: "app-header" }, el("div", { class: "shell topbar" }, heading,actions), headerStats);
+  page = el("div", { class: "content" });
+  toastRoot = el("div", { class: "toast-root", "aria-live": "polite" });
+  app.replaceChildren(header, el("div", { class: "shell" }, warning, page,
+    el("footer", { class: "app-footer" }, "Votação local · Os arquivos JSON permitem reunir votos por UID. As imagens são referências externas e podem estar indisponíveis.")), toastRoot);
+  refreshHeader();
+}
+
+function routeHash(brand, carId) {
+  if (!brand) return "";
+  const params = new URLSearchParams({ marca: brand });
+  if (carId) params.set("modelo", carId);
+  return "#" + params.toString();
+}
+function navigate(brand, carId = null, { replace = false } = {}) {
+  const hash = routeHash(brand, carId);
+  const url = location.pathname + location.search + hash;
+  if (replace) history.replaceState(null, "", url);
+  else history.pushState(null, "", url);
+  handleRoute();
+}
+function handleRoute() {
+  if (!catalogue) return;
+  const params = new URLSearchParams(location.hash.slice(1));
+  const b = params.get("marca");
+  const brand = b && brandMap.has(b) ? b : null;
+  const m = params.get("modelo");
+  const carId = m && carById.get(m)?.brand === brand ? m : null;
+  const brandChanged = view.brand !== brand;
+  if (brandChanged) {
+    view.brand = brand; view.carId = carId; view.modelSearch = ""; view.filter = "all"; view.gallery = null;
+    renderPage(); window.scrollTo({ top:0, behavior:"auto" });
+  } else if (view.carId !== carId) {
+    view.carId = carId; view.gallery = null;
+    if (brand) {
+      if (carId && !modelNodes.has(carId)) { view.modelSearch = ""; view.filter="all"; renderPage(); }
+      else toggleDetail(carId);
+      if (carId) requestAnimationFrame(() => modelNodes.get(carId)?.card.scrollIntoView({ block:"nearest", behavior:"auto" }));
+    } else renderPage();
+  } else if (!page.hasChildNodes()) renderPage();
+}
+window.addEventListener("popstate", handleRoute);
+window.addEventListener("hashchange", handleRoute);
+function goBrand(delta) {
+  if (!brands.length) return;
+  const i = brands.indexOf(view.brand);
+  if (i < 0) return;
+  const next = i + delta;
+  if (next >= 0 && next < brands.length) navigate(brands[next]);
+}
+
+function updateBrandNode(brand, node) {
+  const cars = brandMap.get(brand);
+  const s = userStats(cars);
+  node.count.textContent = `${fmt(cars.length)} modelos`;
+  node.progress.replaceChildren(progress(cars.length,s.approved,s.rejected),el("span", {}, `${fmt(s.approved+s.rejected)}/${fmt(cars.length)}`));
+  node.card.setAttribute("aria-label", `${brand}, ${cars.length} modelos, ${s.approved+s.rejected} votados`);
+}
+function renderBrands() {
+  const grid = el("div", { class: "brand-grid" });
+  const resultLabel = el("p", {}, `Selecione uma das ${fmt(brands.length)} marcas para ver seus modelos.`);
+  function fill() {
+    brandNodes = new Map(); grid.replaceChildren();
+    const query = normalize(view.brandSearch);
+    const found = brands.filter(b => normalize(b).includes(query));
+    if (query) resultLabel.textContent = `${fmt(found.length)} de ${fmt(brands.length)} marcas.`;
+    else resultLabel.textContent = `Selecione uma das ${fmt(brands.length)} marcas para ver seus modelos.`;
+    for (const brand of found) {
+      const count = el("div", {class:"brand-count"});
+      const progressLine = el("div", { class:"brand-progress-line" });
+      const node = el("button", { class:"brand-card", type:"button", on:{click:()=>navigate(brand)} },
+        el("div",{class:"brand-main"},
+          el("div",{class:"brand-icon","aria-hidden":"true"},brandInitials(brand)),
+          el("div",{class:"brand-text"}, el("div",{class:"brand-name"},brand),count),
+          el("span",{class:"brand-arrow","aria-hidden":"true"},"›")
+        ),progressLine
+      );
+      const n = {card:node,count,progress:progressLine};
+      brandNodes.set(brand,n); updateBrandNode(brand,n); grid.append(node);
+    }
+    if (!found.length) grid.append(el("div", {class:"empty"}, el("strong",{},"Nenhuma marca encontrada"),"Tente outro nome."));
+  }
+  const search = makeSearch("Buscar marca…", view.brandSearch, value => { view.brandSearch = value; fill(); });
+  page.replaceChildren(el("div",{class:"page-top"},el("div",{},el("h2",{},"Marcas"),resultLabel),search),grid);
+  fill();
+}
+
+function imageCount(c) { return asArray(c.images).length; }
+function specialCounts(c) {
+  return { films:asArray(c.films).length, bodykits:asArray(c.bodykits).length, otherModifications:asArray(c.otherModifications).length };
+}
+function candidateCount(c) {
+  return asArray(c.imageCandidates).length + CATEGORIES.slice(1).reduce((sum,cat)=>sum + asArray(c[cat.key]).reduce((n,r)=>n+asArray(r.imageCandidates).length,0),0);
+}
+function getModelFilter() {
+  const q = normalize(view.modelSearch);
+  const terms = q.split(/\s+/).filter(Boolean);
+  return brandMap.get(view.brand).filter(car => {
+    const d = decisionFor(car.id);
+    const matchesVote = view.filter === "all" || d === view.filter;
+    if (!matchesVote) return false;
+    if (!terms.length) return true;
+    const text = normalize([car.model, car.productionYears, ...CATEGORIES.slice(1).flatMap(c=>asArray(car[c.key]).map(r=>r.name))].join(" "));
+    return terms.every(t=>text.includes(t));
+  });
+}
+function renderPage() {
+  currentOpen = null; modelNodes.clear(); brandNodes.clear();
+  if (!view.brand) renderBrands(); else renderBrand();
+}
+let countEl = null, segmentWrap = null, modelsContainer = null, brandSubtitle = null;
+function renderBrand() {
+  const brand = view.brand;
+  const allCars = brandMap.get(brand);
+  const pos = brands.indexOf(brand);
+  const select = el("select", { class:"brand-select", "aria-label":"Selecionar marca", on:{ change:e=>navigate(e.target.value) } },
+    brands.map(b=>el("option",{value:b},`${b} (${fmt(brandMap.get(b).length)})`))
+  );
+  select.value = brand;
+  const previous = btn("‹",()=>goBrand(-1),{class:"button icon",disabled:pos===0,"aria-label":"Marca anterior",title:pos>0?brands[pos-1]:"Marca anterior"});
+  const next = btn("›",()=>goBrand(1),{class:"button icon",disabled:pos===brands.length-1,"aria-label":"Próxima marca",title:pos<brands.length-1?brands[pos+1]:"Próxima marca"});
+  const nav = el("div",{class:"brand-navwrap"},el("nav",{class:"brand-nav","aria-label":"Navegação entre marcas"},
+      btn("‹ Todas as marcas",()=>navigate(null),{class:"button subtle"}), previous,select,next,
+      el("span",{class:"brand-position"},`${pos+1} de ${brands.length}`),el("span",{class:"nav-fill"})));
+  brandSubtitle = el("p");
+  const title = el("div",{class:"page-top"},el("div",{class:"brand-heading"},
+    el("div",{class:"brand-icon big","aria-hidden":"true"},brandInitials(brand)),
+    el("div",{},el("h2",{},brand),brandSubtitle)));
+  const filter = makeSearch("Buscar modelo, ano ou projeto…",view.modelSearch,value=>{
+    view.modelSearch = value;
+    renderModelList();
+  },"Buscar modelos da marca");
+  segmentWrap = el("div",{class:"segments","aria-label":"Filtrar meus votos"});
+  countEl = el("span",{class:"visible-count"});
+  const tools = el("div",{class:"model-tools"},filter,segmentWrap,countEl);
+  modelsContainer = el("div",{class:"model-list"});
+  page.replaceChildren(nav,title,tools,modelsContainer);
+  updateBrandControls(); renderModelList();
+}
+function updateBrandControls() {
+  if (!view.brand || !segmentWrap) return;
+  const cars = brandMap.get(view.brand);
+  const s = userStats(cars);
+  brandSubtitle.textContent = `${fmt(cars.length)} modelos · ${fmt(s.approved+s.rejected)} votados por você`;
+  const options = [
+    ["all","Todos",cars.length],
+    ["cleared","Pendentes",s.pending],
+    ["approved","Aprovados",s.approved],
+    ["rejected","Reprovados",s.rejected]
+  ];
+  segmentWrap.replaceChildren(...options.map(([value,label,count]) => el("button",{
+    type:"button", "aria-pressed":String(view.filter===value),on:{click:()=>{view.filter=value;updateBrandControls();renderModelList();}}
+  },label,el("span",{class:"filter-count"},fmt(count)))));
+}
+function makeModelNode(car) {
+  const id = car.id, refs = specialCounts(car);
+  const chevron = el("span",{class:"expand-chevron","aria-hidden":"true"},"+");
+  const titleButton = el("button",{class:"model-title-button",type:"button","aria-expanded":"false",
+    on:{click:()=>navigate(view.brand,view.carId===id?null:id,{replace:true})}},
+    chevron,el("span",{class:"model-title-group"},el("span",{class:"model-name"},car.model),el("span",{class:"model-year"},car.productionYears || "Período não informado")));
+  const meta = el("div",{class:"row-meta"});
+  const totalPhotos = imageCount(car);
+  if (totalPhotos) meta.append(el("span",{class:"tag"},`${totalPhotos} foto${totalPhotos!==1?"s":""} orig.`));
+  else meta.append(el("span",{class:"tag none"},"Sem foto"));
+  if (refs.films) meta.append(el("span",{class:"tag"},`${refs.films} filme${refs.films!==1?"s":""}`));
+  if (refs.bodykits) meta.append(el("span",{class:"tag"},`${refs.bodykits} kit${refs.bodykits!==1?"s":""}`));
+  if (refs.otherModifications) meta.append(el("span",{class:"tag"},`${refs.otherModifications} proj.`));
+  if (!totalPhotos && candidateCount(car)) meta.append(el("span",{class:"tag review"},"Revisão"));
+  const yes = btn([svgIcon("check",14),el("span",{class:"decision-text"},"Aprovar")],()=>vote(id,"approved"),
+    {class:"vote-button approve","aria-label":`Aprovar ${car.model}`,"aria-pressed":"false",title:"Aprovar; clique novamente para remover"});
+  const no = btn([svgIcon("x",14),el("span",{class:"decision-text"},"Reprovar")],()=>vote(id,"rejected"),
+    {class:"vote-button reject","aria-label":`Reprovar ${car.model}`,"aria-pressed":"false",title:"Reprovar; clique novamente para remover"});
+  const tally = el("div",{class:"vote-tally",title:"Total de todos os votantes importados, incluindo você"});
+  const row = el("div",{class:"model-row"}, titleButton,meta,el("div",{class:"vote-box"},yes,no),tally);
+  const card = el("article",{class:"model-card",dataset:{carId:id}},row);
+  const node = {card,chevron,titleButton,yes,no,tally,detail:null,detailVote:null,car};
+  updateModelNode(node); return node;
+}
+function updateModelNode(node) {
+  const d = decisionFor(node.car.id), s = totals(node.car.id);
+  node.yes.setAttribute("aria-pressed",String(d==="approved"));
+  node.no.setAttribute("aria-pressed",String(d==="rejected"));
+  node.tally.replaceChildren(el("span",{class:"green"},`✓ ${fmt(s.approved)}`),el("span",{class:"red"},`✕ ${fmt(s.rejected)}`));
+  if (node.detailVote) fillModelVotes(node.detailVote,node.car);
+}
+function renderModelList() {
+  if (!modelsContainer) return;
+  const filtered = getModelFilter();
+  const opened = view.carId;
+  const galleryState = view.gallery;
+  modelNodes = new Map(); modelsContainer.replaceChildren(); currentOpen = null;
+  const fragment = document.createDocumentFragment();
+  for (const car of filtered) {
+    const node = makeModelNode(car); modelNodes.set(car.id,node); fragment.append(node.card);
+  }
+  modelsContainer.append(fragment);
+  countEl.textContent = `${fmt(filtered.length)} exibido(s)`;
+  if (!filtered.length) modelsContainer.append(el("div",{class:"empty"},el("strong",{},"Nenhum modelo encontrado"),"Altere a busca ou o filtro de votação."));
+  if (opened && modelNodes.has(opened)) { view.gallery = galleryState; toggleDetail(opened); }
+  else if (opened) {
+    view.carId = null; view.gallery = null;
+    history.replaceState(null,"",location.pathname+location.search+routeHash(view.brand,null));
+  }
+}
+function toggleDetail(id) {
+  if (currentOpen) {
+    currentOpen.detail?.remove(); currentOpen.detail = null; currentOpen.detailVote = null;
+    currentOpen.card.classList.remove("open");
+    currentOpen.titleButton.setAttribute("aria-expanded","false");
+    currentOpen.chevron.textContent = "+";
+    currentOpen = null;
+  }
+  if (!id || !modelNodes.has(id)) return;
+  const node = modelNodes.get(id);
+  currentOpen = node;
+  node.card.classList.add("open");
+  node.titleButton.setAttribute("aria-expanded","true");
+  node.chevron.textContent = "−";
+  node.detail = buildDetail(node);
+  node.card.append(node.detail);
+}
+function refreshUI({ modelChanged = null, force = false } = {}) {
+  if (!page) return;
+  refreshHeader();
+  if (!view.brand) for (const [brand,node] of brandNodes) updateBrandNode(brand,node);
+  else {
+    updateBrandControls();
+    if (force || (modelChanged && view.filter !== "all")) renderModelList();
+    else if (modelChanged && modelNodes.has(modelChanged)) updateModelNode(modelNodes.get(modelChanged));
+    else for (const node of modelNodes.values()) updateModelNode(node);
+  }
+  renderReport();
+}
+
+function collectSlides(car) {
+  const normal = [], review = [], missing = [];
+  const add = (entry, category, name, refId, relationship) => {
+    const normalImages = asArray(entry.images).filter(x=>safeURL(x?.url));
+    const candidates = asArray(entry.imageCandidates).filter(x=>safeURL(x?.url));
+    normalImages.forEach((img,i)=>normal.push({ category,name,refId,image:img,review:false,relationship,index:i }));
+    candidates.forEach((img,i)=>review.push({ category,name,refId,image:img,review:true,relationship,index:i }));
+    if (!normalImages.length) missing.push({category,name,refId,image:null,review:false,relationship,hasCandidates:!!candidates.length,index:0});
+  };
+  add(car,"original",car.brand+" "+car.model,car.id,null);
+  for (const c of CATEGORIES.slice(1)) for (const ref of asArray(car[c.key])) {
+    add(ref,c.key,ref.name || "Referência",ref.id,ref.relationship);
+  }
+  // Each carousel loads only its current image. Review candidates are separate.
+  return {normal,review,missing};
+}
+function buildGallery(car) {
+  const slides = collectSlides(car);
+  const root = el("section",{class:"gallery","aria-label":`Fotos de ${car.model}`,tabindex:"0"});
+  const tabs = el("div",{class:"gallery-tabs","aria-label":"Categorias de imagem"});
+  const frame = el("div",{class:"image-frame"});
+  const cap = el("div",{class:"image-caption"});
+  const count = el("div",{class:"gallery-index"});
+  const footer = el("div",{class:"gallery-footer"},cap,count);
+  const links = el("div",{class:"gallery-links"});
+  const thumbs = el("div",{class:"gallery-thumbs","aria-label":"Selecionar imagem"});
+  const state = view.gallery?.carId === car.id ? view.gallery : {carId:car.id,filter:"all",index:0};
+  view.gallery = state;
+  let visible = [];
+  function slidesFor(filter) {
+    if (filter==="review") return slides.review;
+    if (filter==="all") {
+      if (slides.normal.length) return slides.normal;
+      if (slides.review.length) return slides.review;
+      return slides.missing.length?slides.missing:[{category:"original",name:car.model,image:null}];
+    }
+    return [
+      ...slides.normal.filter(x=>x.category===filter),
+      ...slides.missing.filter(x=>x.category===filter)
+    ];
+  }
+  function tabCount(filter) {
+    const list = filter==="all"?slides.normal:filter==="review"?slides.review:slides.normal.filter(x=>x.category===filter);
+    return list.length;
+  }
+  function renderTabs() {
+    tabs.replaceChildren(...[
+      ["all","Todas"],
+      ...CATEGORIES.map(c=>[c.key,c.label]),
+      ["review","Revisão"]
+    ].map(([filter,label])=>{
+      const n=tabCount(filter);
+      const disabled=filter==="review"?slides.review.length===0:filter==="all"?false:
+        !slides.normal.some(x=>x.category===filter)&&!slides.missing.some(x=>x.category===filter);
+      return el("button",{type:"button",dataset:{filter},"aria-pressed":String(state.filter===filter),disabled,
+        on:{click:()=>setFilter(filter)}},label,el("span",{class:"gal-count"},fmt(n)));
+    }));
+  }
+  function updateThumbs() {
+    thumbs.replaceChildren();
+    if (visible.length<=1) return;
+    for (let i=0;i<visible.length;i++) {
+      const slide=visible[i];
+      thumbs.append(el("button",{type:"button",class:"slide-button","aria-current":String(i===state.index),
+        "aria-label":`Imagem ${i+1}: ${slide.name}`,title:slide.name,on:{click:()=>setIndex(i)}},i+1));
+    }
+    const current=thumbs.children[state.index];
+    if (current) {
+      const left=current.offsetLeft-thumbs.offsetLeft;
+      if (left<thumbs.scrollLeft||left+current.offsetWidth>thumbs.scrollLeft+thumbs.clientWidth) thumbs.scrollLeft=Math.max(0,left-60);
+    }
+  }
+  function draw() {
+    visible = slidesFor(state.filter);
+    if (!visible.length) visible=[{category:state.filter,name:car.model,image:null}];
+    state.index=Math.max(0,Math.min(state.index,visible.length-1));
+    const slide=visible[state.index];
+    frame.replaceChildren();
+    const placeholder=el("div",{class:"placeholder"});
+    const badge=el("div",{class:"image-badges"},el("span",{class:"image-badge"},CATEGORY_LABELS[slide.category]||"Imagem"));
+    if (slide.review) badge.append(el("span",{class:"image-badge review"},"Em revisão"));
+    if (slide.image?.format) badge.append(el("span",{class:"image-badge"},String(slide.image.format).toUpperCase()));
+    if (slide.relationship==="related") badge.append(el("span",{class:"image-badge review"},"Versão relacionada"));
+    if (slide.image && safeURL(slide.image.url)) {
+      placeholder.textContent="Carregando imagem…";
+      const img=el("img",{alt:slide.name,decoding:"async",referrerpolicy:"no-referrer",loading:"eager"});
+      img.hidden=true;
+      img.addEventListener("load",()=>{img.hidden=false;placeholder.hidden=true;},{once:true});
+      img.addEventListener("error",()=>{
+        img.hidden=true;placeholder.hidden=false;
+        placeholder.replaceChildren("Imagem externa indisponível",el("span",{},"O servidor pode ter removido a imagem ou bloqueado o acesso. Use o link abaixo ou avance."));
+      },{once:true});
+      frame.append(placeholder,img,badge);
+      img.src=safeURL(slide.image.url);
+    } else {
+      placeholder.replaceChildren("Sem imagem identificada",el("span",{},slide.hasCandidates?"Há uma imagem candidata na aba Revisão.":"Esta referência continua disponível para votação e consulta."));
+      frame.append(placeholder,badge);
+    }
+    const aPrev=btn("‹",()=>step(-1),{class:"gallery-arrow prev","aria-label":"Imagem anterior",disabled:visible.length<=1});
+    const aNext=btn("›",()=>step(1),{class:"gallery-arrow next","aria-label":"Próxima imagem",disabled:visible.length<=1});
+    frame.append(aPrev,aNext);
+    count.textContent=`${state.index+1} / ${visible.length}`;
+    const note=slide.image?.imageType==="render_or_illustration"?"Renderização/ilustração":slide.image?(slide.review?"Correspondência a revisar":"Correspondência provável"):"Sem imagem";
+    cap.replaceChildren(el("strong",{},slide.name||car.model),el("small",{},note));
+    links.replaceChildren();
+    if (slide.image && safeURL(slide.image.url)) links.append(el("a",{href:safeURL(slide.image.url),target:"_blank",rel:"noopener noreferrer"},"Abrir imagem ↗"));
+    if (slide.image && safeURL(slide.image.sourcePage)) links.append(el("a",{href:safeURL(slide.image.sourcePage),target:"_blank",rel:"noopener noreferrer"},"Página de origem ↗"));
+    if (!slide.image && slide.hasCandidates) links.append(btn("Ver candidatas",()=>selectReference(slide.refId,true),{class:"button small subtle"}));
+    renderTabs();updateThumbs();
+  }
+  function setIndex(index) { state.index=index;draw(); }
+  function step(delta) { if (visible.length>1) setIndex((state.index+delta+visible.length)%visible.length); }
+  function setFilter(filter) { state.filter=filter;state.index=0;draw(); }
+  function selectReference(refId, preferReview = false) {
+    const s=slides.normal.find(x=>x.refId===refId) || slides.missing.find(x=>x.refId===refId);
+    const r=slides.review.find(x=>x.refId===refId);
+    if ((preferReview||!s?.image)&&r) state.filter="review";
+    else state.filter=s?.category || r?.category || "all";
+    const list=slidesFor(state.filter);
+    state.index=Math.max(0,list.findIndex(x=>x.refId===refId));
+    draw();
+  }
+  root.addEventListener("keydown",e=>{
+    if (e.key==="ArrowLeft"||e.key==="ArrowRight") { e.preventDefault();step(e.key==="ArrowLeft"?-1:1); }
+  });
+  let startX = null, startY = null;
+  frame.addEventListener("touchstart",e=>{startX=e.changedTouches[0].clientX;startY=e.changedTouches[0].clientY;},{passive:true});
+  frame.addEventListener("touchend",e=>{
+    if(startX===null)return;
+    const dx=e.changedTouches[0].clientX-startX,dy=e.changedTouches[0].clientY-startY;
+    if(Math.abs(dx)>42&&Math.abs(dx)>Math.abs(dy)*1.4)step(dx<0?1:-1);
+    startX=null;startY=null;
+  },{passive:true});
+  root.append(tabs,frame,footer,links,thumbs);
+  draw();
+  return {root,selectReference};
+}
+function fillModelVotes(target, car) {
+  const t=totals(car.id),d=decisionFor(car.id);
+  target.replaceChildren(el("h3",{},"Votação deste modelo"),
+    el("div",{class:"vote-detail-line"},el("span",{},"Meu voto"),el("strong",{class:d==="approved"?"green":d==="rejected"?"red":""},DECISION_LABEL[d])),
+    el("div",{class:"vote-detail-line"},el("span",{},"Total consolidado"),el("strong",{},el("span",{class:"green"},`${fmt(t.approved)} ✓`),"  ·  ",el("span",{class:"red"},`${fmt(t.rejected)} ✕`))));
+  if(t.approved||t.rejected){
+    const details=el("details",{class:"voters-by-model"},el("summary",{},"Ver quem votou"));
+    const people=items=>items.map(v=>v.name+(v.uid===activeUid?" (você)":"")).join(", ")||"—";
+    details.append(el("div",{class:"voter-list"},
+      el("p",{},el("strong",{class:"green"},"Aprovaram: "),people(t.approvedBy)),
+      el("p",{},el("strong",{class:"red"},"Reprovaram: "),people(t.rejectedBy))));
+    target.append(details);
+  }
+}
+function buildDetail(node) {
+  const car=node.car;
+  const gallery=buildGallery(car);
+  const facts=el("section",{class:"detail-section"},
+    el("h3",{},"Dados do modelo"),
+    el("dl",{class:"detail-facts"},
+      el("dt",{},"Marca"),el("dd",{},car.brand),
+      el("dt",{},"Modelo"),el("dd",{},car.model),
+      el("dt",{},"Fabricação"),el("dd",{},car.productionYears||"Não informado"),
+      el("dt",{},"ID"),el("dd",{},car.id)
+    ));
+  const voteDetails=el("section",{class:"detail-section"});
+  node.detailVote=voteDetails;fillModelVotes(voteDetails,car);
+  const refs=el("section",{class:"detail-section references"});
+  for (const c of CATEGORIES.slice(1)) {
+    const arr=asArray(car[c.key]);
+    const group=el("section",{class:"reference-group"},el("h3",{},c.label,el("span",{},fmt(arr.length))));
+    if(!arr.length)group.append(el("p",{class:"none-text"},"Não identificado no catálogo"));
+    else {
+      const list=el("div",{class:"reference-list"});
+      for (const ref of arr) {
+        const confirmed=asArray(ref.images).length,review=asArray(ref.imageCandidates).length;
+        const label=confirmed?`${confirmed} foto${confirmed===1?"":"s"}`:review?`${review} em revisão`:"Sem foto";
+        list.append(el("button",{type:"button",class:"reference-button",on:{click:()=>gallery.selectReference(ref.id)}},
+          el("span",{class:"reference-name"},ref.name,ref.relationship==="related"?el("span",{class:"ref-related"}," · versão relacionada"):null),
+          el("span",{class:"reference-count"},label)));
+      }
+      group.append(list);
+    }
+    refs.append(group);
+  }
+  const side=el("div",{class:"detail-side"},facts,voteDetails,refs);
+  const detail=el("div",{class:"model-detail"},gallery.root,side);
+  return detail;
+}
+
+function validateCatalogue(data) {
+  if (!data || !Array.isArray(data.cars)) throw new Error("O JSON não possui a lista 'cars'.");
+  const ids = new Set();
+  for (const c of data.cars) {
+    if (!c || typeof c.id!=="string"||!c.id||typeof c.brand!=="string"||!c.brand||typeof c.model!=="string"||!c.model) throw new Error("Há um modelo inválido no catálogo.");
+    if(ids.has(c.id)) throw new Error("Há um ID de modelo duplicado: "+c.id);
+    ids.add(c.id);
+  }
+  if(!ids.size)throw new Error("O catálogo está vazio.");
+  return data;
+}
+async function init() {
+  app.replaceChildren(el("div",{class:"load-state"},"Carregando catálogo…"));
+  try {
+    const response=await fetch(DATA_URL,{credentials:"same-origin"});
+    if(!response.ok)throw new Error(`Não foi possível ler o JSON (HTTP ${response.status}).`);
+    catalogue=validateCatalogue(await response.json());
+    for(const car of catalogue.cars){
+      carById.set(car.id,car);
+      if(!brandMap.has(car.brand))brandMap.set(car.brand,[]);
+      brandMap.get(car.brand).push(car);
+    }
+    brands=[...brandMap.keys()].sort(collator.compare);
+    readDisk();
+    currentVoter();storageReady=true;recompute();
+    buildShell();handleRoute();
+    if(!currentVoter().name)openProfile(true);
+    window.addEventListener("storage",event=>{
+      if(event.key!==STORAGE.votes||!event.newValue)return;
+      try {
+        const result=mergeVoters(parsePayload(JSON.parse(event.newValue),{strict:false}).incoming);
+        if(result.changedVotes||result.changedNames||result.newPeople){recompute();refreshUI({force:true});}
+      }catch{}
+    });
+  } catch(err) {
+    app.replaceChildren(el("div",{class:"shell content"},
+      el("div",{class:"empty"},el("strong",{},"Não foi possível carregar o catálogo"),
+        el("p",{},err.message),
+        el("p",{style:{margin:"8px 0 14px"}},"Verifique se catalogo_carros.json está no mesmo diretório de index.js e se a página é servida por HTTP/HTTPS (como GitHub Pages)."),
+        btn("Tentar novamente",()=>location.reload(),{class:"button primary"})
+      )));
+    console.error("Falha ao iniciar catálogo:",err);
+  }
+}
+void init();
