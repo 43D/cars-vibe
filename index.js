@@ -7,6 +7,9 @@
  * usando os timestamps. O UID do navegador nunca é substituído na importação.
  */
 const DATA_URL = new URL("./catalogo_carros.json", import.meta.url);
+const VOTE_MANIFEST_URL = new URL("./data/data.json", import.meta.url);
+const SYNC_CONCURRENCY = 4;
+const SYNC_TIMEOUT_MS = 20000;
 const STORAGE = {
   uid: "catalogo_carros.uid.v1",
   votes: "catalogo_carros.votes.v1"
@@ -86,6 +89,11 @@ style.textContent = `
   .status-strip .red,.red{color:var(--red)}
   .status-strip .spacer{flex:1}
   .status-strip .storage-note{font-size:12px;color:var(--muted)}
+  .sync-status{font-size:12px;color:var(--muted);max-width:100%;overflow-wrap:anywhere}
+  .sync-status[data-state=success]{color:var(--green)}
+  .sync-status[data-state=warning],.sync-status[data-state=error]{color:var(--amber)}
+  .sync-button.busy svg{animation:sync-spin 1s linear infinite}
+  @keyframes sync-spin{to{transform:rotate(360deg)}}
   .screen-nav{border-top:1px solid #293540;display:flex;gap:7px;align-items:center;padding-top:8px;padding-bottom:8px;overflow-x:auto;scrollbar-width:thin}
   .screen-tab{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;border:1px solid transparent;background:transparent;color:var(--sub);padding:8px 12px;border-radius:7px;font-weight:700;font-size:13px}
   .screen-tab:hover{background:var(--surface2);color:var(--text)}
@@ -382,7 +390,8 @@ function svgIcon(name, size = 16) {
     download: ["M12 3v12m-5-5 5 5 5-5", "M4 16v4h16v-4"],
     upload: ["M12 17V5m-5 5 5-5 5 5", "M4 16v4h16v-4"],
     chart: ["M4 20h16M6 17V9m6 8V4m6 13v-6"],
-    user: ["M20 21v-2a5 5 0 0 0-5-5H9a5 5 0 0 0-5 5v2", "M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"]
+    user: ["M20 21v-2a5 5 0 0 0-5-5H9a5 5 0 0 0-5 5v2", "M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"],
+    refresh: ["M20 7v5h-5M4 17v-5h5", "M6.2 8a7 7 0 0 1 11.5-2.5L20 12M4 12l2.3 6.5A7 7 0 0 0 17.8 16"]
   };
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   for (const [k, v] of Object.entries({ width: size, height: size, viewBox: "0 0 24 24", fill:"none", stroke:"currentColor", "stroke-width":2, "stroke-linecap":"round", "stroke-linejoin":"round", "aria-hidden":"true" })) svg.setAttribute(k, v);
@@ -442,6 +451,12 @@ let brands = [];
 let voters = new Map(); // uid -> {uid, name, nameUpdatedAt, votes: Map(carId -> record)}
 let aggregate = new Map(); // carId -> { approved, rejected, approvedBy, rejectedBy }
 let summaries = new Map();
+// Only versions successfully fetched from the manifest are eligible to skip a later sync.
+// Persist this metadata inside the same localStorage snapshot as the votes.
+let syncedVersions = new Map();
+let lastExportVersionUid = 0;
+let syncButton = null, syncStatus = null, syncInFlight = null;
+let syncState = {state:"idle",message:"Sincronização ainda não consultada",detail:""};
 let view = { screen: "catalog", brand: null, openCars: new Set(), galleries: new Map(), brandSearch: "", modelSearch: "", resultScope: "mine", filter: "all", sort: "family" };
 let pendingVote = null;
 let profileDialog = null;
@@ -482,6 +497,10 @@ function serializeVoter(v) {
     votes: [...v.votes.values()].sort((a,b) => collator.compare(a.carId,b.carId))
   };
 }
+function validVersionUid(v) {
+  // Unix time in milliseconds, monotonic per exporting UID.
+  return typeof v==="number"&&Number.isSafeInteger(v)&&v>0&&v<8640000000000000;
+}
 function makePayload(scope, selected) {
   return {
     format: VOTE_FORMAT,
@@ -490,7 +509,8 @@ function makePayload(scope, selected) {
     exportedAt: now(),
     exportedBy: activeUid,
     catalog: { id: "catalogo-carros", carCount: carById.size, schemaVersion: catalogue?.schemaVersion ?? null },
-    voters: selected.map(serializeVoter)
+    voters: selected.map(serializeVoter),
+    ...(scope==="local"?{syncedVersions:Object.fromEntries(syncedVersions),lastExportVersionUid}: {})
   };
 }
 function parsePayload(payload, { strict = true } = {}) {
@@ -537,10 +557,28 @@ function mergeVoters(incoming) {
   }
   return { newPeople, changedVotes, changedNames };
 }
+function mergeLocalSyncMeta(payload) {
+  if(payload?.scope!=="local")return;
+  const stored=payload.syncedVersions;
+  if(stored&&typeof stored==="object"&&!Array.isArray(stored)){
+    for(const [id,v] of Object.entries(stored)){
+      if(validUid(id)&&validVersionUid(v)&&voters.has(id)&&voters.get(id).name){
+        syncedVersions.set(id,Math.max(v,syncedVersions.get(id)||0));
+      }
+    }
+  }
+  if(payload.exportedBy===activeUid&&validVersionUid(payload.lastExportVersionUid))
+    lastExportVersionUid=Math.max(lastExportVersionUid,payload.lastExportVersionUid);
+}
 function readDisk() {
   const serialized = storageGet(STORAGE.votes);
   if (!serialized) return true;
-  try { mergeVoters(parsePayload(JSON.parse(serialized), { strict: false }).incoming); return true; }
+  try {
+    const payload=JSON.parse(serialized);
+    mergeVoters(parsePayload(payload, { strict: false }).incoming);
+    mergeLocalSyncMeta(payload);
+    return true;
+  }
   catch (err) {
     storageMessage = "Os dados locais anteriores não puderam ser lidos. O arquivo anterior foi preservado; exporte a sessão atual antes de limpar o armazenamento.";
     storageOK = false;
@@ -622,15 +660,21 @@ function downloadPayload(scope) {
   if (scope === "individual" && !current.name) { openProfile(false); toast("Identifique-se antes de exportar seus votos."); return; }
   const selected = scope === "individual" ? [current] : identifiedPeople();
   if (!selected.length) { toast("Ainda não há pessoas identificadas para exportar.", "error"); return; }
-  const payload = makePayload(scope, selected);
-  const slug = normalize(current.name).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "votante";
+  const versionUid=Math.max(Date.now(),lastExportVersionUid+1,(syncedVersions.get(activeUid)||0)+1);
+  if(!validVersionUid(versionUid)){toast("Não foi possível gerar a versão do arquivo.","error");return;}
+  lastExportVersionUid=versionUid;
+  // An export gets a new version, even when no vote has changed.
+  const payload={...makePayload(scope,selected),uid:activeUid,versionUid};
+  if(scope==="individual")payload.manifestEntry={uid:activeUid,versionUid,file:activeUid+".json"};
   const stamp = now().slice(0,10);
-  const name = scope === "individual" ? `votos-${slug}-${activeUid.slice(0,8)}-${stamp}.json` : `votos-consolidados-${stamp}.json`;
+  const name = scope === "individual" ? activeUid+".json" : `votos-consolidados-${stamp}.json`;
+  const saved=persist(); // Save the export clock without changing any vote timestamps.
   const URLObject = URL.createObjectURL(new Blob([JSON.stringify(payload,null,2) + "\n"], {type: "application/json;charset=utf-8"}));
   const a = el("a", { href: URLObject, download: name });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(URLObject), 1000);
-  toast(scope === "individual" ? "Arquivo com seus votos preparado para download." : "Arquivo consolidado preparado para download.");
+  toast((scope==="individual"?"Seus votos exportados · versão "+versionUid+".":"Arquivo consolidado preparado para download.")+
+    (!saved?" A versão não pôde ser salva neste navegador. Exporte com atenção.":""),saved?"":"error");
 }
 async function importFiles(files) {
   const imported = [];
@@ -638,7 +682,12 @@ async function importFiles(files) {
   for (const file of files) {
     try {
       if (file.size > MAX_IMPORT_BYTES) throw new Error("Arquivo excede 25 MB.");
-      const parsed = parsePayload(JSON.parse((await file.text()).replace(/^\uFEFF/, "")));
+      const payload=JSON.parse((await file.text()).replace(/^\uFEFF/, ""));
+      const parsed=parsePayload(payload);
+      // Manual imports intentionally bypass manifest/version checks and never
+      // mark a manifest file as synced. Only vote-level timestamps decide merges.
+      if(payload.exportedBy===activeUid&&validVersionUid(payload.versionUid))
+        lastExportVersionUid=Math.max(lastExportVersionUid,payload.versionUid);
       imported.push(...parsed.incoming);
       unknown += parsed.unknown; invalid += parsed.invalid; read++;
     } catch (err) { errors.push(`${file.name}: ${err.message}`); }
@@ -659,6 +708,149 @@ function chooseImport() {
   input.addEventListener("change", () => { void importFiles([...input.files]); input.remove(); }, { once: true });
   input.addEventListener("cancel", () => input.remove(), { once: true });
   input.click();
+}
+
+// Repository vote synchronization. Files are strictly limited to data/<UID>.json;
+// no remote origin, traversal or arbitrary manifest URL is accepted.
+function updateSyncIndicator(){
+  if(syncStatus){
+    syncStatus.textContent=syncState.message;
+    syncStatus.dataset.state=syncState.state;
+    syncStatus.title=syncState.detail||syncState.message;
+  }
+  if(syncButton){
+    const busy=syncState.state==="loading";
+    syncButton.disabled=busy;
+    if(busy)syncButton.classList.add("busy");else syncButton.classList.remove("busy");
+    syncButton.setAttribute("aria-busy",String(busy));
+    syncButton.replaceChildren(svgIcon("refresh"),busy?"Atualizando…":"Atualizar");
+  }
+}
+function setSyncState(state,message,detail=""){
+  syncState={state,message,detail};
+  updateSyncIndicator();
+}
+async function fetchSyncJSON(url,extraQuery={}){
+  const target=new URL(url);
+  // Prevent a stale browser/CDN response from being accepted as the latest file.
+  target.searchParams.set("_sync",String(Date.now()));
+  for(const [key,value] of Object.entries(extraQuery))target.searchParams.set(key,String(value));
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),SYNC_TIMEOUT_MS);
+  try{
+    const res=await fetch(target,{cache:"no-store",credentials:"same-origin",signal:controller.signal});
+    if(!res.ok){
+      const err=new Error("HTTP "+res.status);
+      err.status=res.status;
+      throw err;
+    }
+    const length=Number(res.headers?.get("content-length")||0);
+    if(length>MAX_IMPORT_BYTES)throw new Error("Arquivo excede 25 MB.");
+    const raw=await res.text();
+    if(raw.length>MAX_IMPORT_BYTES||new TextEncoder().encode(raw).length>MAX_IMPORT_BYTES)throw new Error("Arquivo excede 25 MB.");
+    try{return JSON.parse(raw.replace(/^\uFEFF/,""));}
+    catch{throw new Error("JSON inválido.");}
+  }catch(err){
+    if(err?.name==="AbortError")throw new Error("Tempo de resposta excedido.");
+    throw err;
+  }finally{clearTimeout(timeout);}
+}
+function parseVoteManifest(data){
+  if(!data||data.schemaVersion!==1||!Array.isArray(data.users))throw new Error("data.json precisa de schemaVersion: 1 e uma lista users.");
+  if(data.users.length>10000)throw new Error("O manifesto excede 10.000 participantes.");
+  const entries=new Map(),errors=[];
+  for(const [index,raw] of data.users.entries()){
+    if(!raw||!validUid(raw.uid)||!validVersionUid(raw.versionUid)||
+      (raw.file!==undefined&&raw.file!==raw.uid+".json")){
+      errors.push("Entrada "+(index+1)+" do manifesto: UID, versionUid ou nome do arquivo inválido.");
+      continue;
+    }
+    const entry={uid:raw.uid,versionUid:raw.versionUid,file:raw.uid+".json"};
+    const previous=entries.get(entry.uid);
+    if(!previous||entry.versionUid>previous.versionUid)entries.set(entry.uid,entry);
+  }
+  return {entries:[...entries.values()],errors};
+}
+function validateRemoteVoteFile(payload,entry){
+  // Compare both manifest and payload so a stale CDN response or wrong user
+  // can't mark a newer version as successfully downloaded.
+  if(!payload||payload.scope!=="individual"||payload.uid!==entry.uid||
+    payload.exportedBy!==entry.uid||payload.versionUid!==entry.versionUid||
+    !Array.isArray(payload.voters)||payload.voters.length!==1||payload.voters[0]?.uid!==entry.uid)
+    throw new Error("UID ou versão não corresponde ao manifesto. Publique o JSON individual e o data.json juntos.");
+  const parsed=parsePayload(payload);
+  if(parsed.invalid||parsed.unknown)
+    throw new Error("O arquivo contém "+(parsed.invalid+parsed.unknown)+" voto(s) inválido(s) ou de modelos desconhecidos.");
+  return parsed.incoming;
+}
+async function runRemoteVoteSync(manual){
+  setSyncState("loading","Consultando data/data.json…");
+  let manifest;
+  try{
+    manifest=parseVoteManifest(await fetchSyncJSON(VOTE_MANIFEST_URL));
+  }catch(err){
+    const detail=err.status===404?"data/data.json não encontrado. Adicione a pasta data ao GitHub Pages.":("Não foi possível consultar data/data.json: "+(err.message||String(err)));
+    setSyncState("error","Sincronização indisponível",detail);
+    if(manual)toast(detail,"error");
+    return {ok:false,error:detail,updated:0,skipped:0,failures:1};
+  }
+  // Pull latest local votes and successful versions, including other tabs.
+  readDisk();
+  // The active UID is never downloaded or merged by automatic synchronization,
+  // even if its published version is newer. Manual import remains available.
+  const eligible=manifest.entries.filter(entry=>entry.uid!==activeUid);
+  const ownSkipped=manifest.entries.length-eligible.length;
+  const pending=eligible.filter(entry=>(syncedVersions.get(entry.uid)||0)<entry.versionUid);
+  let skipped=eligible.length-pending.length,updated=0,changedVotes=0,completed=0,next=0;
+  const errors=[...manifest.errors];
+  function progressSync(){
+    setSyncState("loading","Sincronizando votos: "+fmt(completed)+"/"+fmt(pending.length));
+  }
+  async function worker(){
+    while(next<pending.length){
+      const entry=pending[next++];
+      try{
+        const payload=await fetchSyncJSON(new URL(entry.file,VOTE_MANIFEST_URL),{v:entry.versionUid});
+        const incoming=validateRemoteVoteFile(payload,entry);
+        // Another tab might have imported this or a later version meanwhile.
+        if((syncedVersions.get(entry.uid)||0)>=entry.versionUid){skipped++;continue;}
+        const changes=mergeVoters(incoming);
+        changedVotes+=changes.changedVotes;
+        syncedVersions.set(entry.uid,entry.versionUid);
+        updated++;
+      }catch(err){errors.push(entry.file+": "+(err.message||String(err)));}
+      finally{completed++;progressSync();}
+    }
+  }
+  if(pending.length){
+    progressSync();
+    await Promise.all(Array.from({length:Math.min(SYNC_CONCURRENCY,pending.length)},()=>worker()));
+  }
+  // Versions and merged votes are committed together. If saving fails, the
+  // next browser session will retry; a failed remote file never advances a UID.
+  const saved=!updated||persist();
+  recompute();refreshUI({force:true});
+  const failures=errors.length;
+  let message;
+  if(!manifest.entries.length&&!failures)message="Sincronizado · nenhum voto publicado";
+  else message="Sincronizado · "+fmt(updated)+" novo(s)/atualizado(s)"+(skipped?" · "+fmt(skipped)+" em dia":"")+(ownSkipped?" · seu UID protegido":"");
+  if(failures||!saved){message=message.replace(/^Sincronizado/,"Sincronização parcial");message+=(failures?" · "+fmt(failures)+" falha(s)":"")+(!saved?" · não salvo":"");}
+  const detail=errors.length?errors.slice(0,10).join("\n"):"Última consulta: "+new Date().toLocaleString("pt-BR")+" · "+fmt(changedVotes)+" voto(s) atualizado(s).";
+  setSyncState(failures||!saved?"warning":"success",message,detail);
+  if(manual){
+    toast(message+(failures?". "+errors.slice(0,2).join(" | "):""),failures||!saved?"error":"");
+  }
+  return {ok:!failures&&saved,updated,skipped,ownSkipped,failures,changedVotes,errors};
+}
+function syncRemoteVotes({manual=false}={}){
+  if(syncInFlight)return syncInFlight;
+  syncInFlight=runRemoteVoteSync(manual).catch(err=>{
+    const detail="Não foi possível sincronizar: "+(err.message||String(err));
+    setSyncState("error","Sincronização indisponível",detail);
+    if(manual)toast(detail,"error");
+    return {ok:false,updated:0,skipped:0,failures:1,error:detail};
+  }).finally(()=>{syncInFlight=null;});
+  return syncInFlight;
 }
 
 function createDialog(title, description, extraClass = "") {
@@ -777,8 +969,10 @@ function refreshHeader() {
     progress(carById.size,s.approved,s.rejected,"global-progress"),
     el("span", { class: "spacer" }),
     el("span", {}, el("strong", {}, fmt(identifiedPeople().length)), " votante(s)"),
-    el("span", { class: "storage-note" }, storageOK ? "Armazenamento local" : "Somente sessão")
+    el("span", { class: "storage-note" }, storageOK ? "Armazenamento local" : "Somente sessão"),
+    syncStatus || (syncStatus=el("span",{class:"sync-status",role:"status","aria-live":"polite"}))
   );
+  updateSyncIndicator();
   updateWarning();
   refreshScreenNav();
 }
@@ -802,10 +996,12 @@ function buildShell() {
     el("div", {}, el("h1", {}, "Catálogo automotivo"), el("p", {}, `${fmt(brands.length)} marcas · ${fmt(carById.size)} modelos`))
   );
   headerProfile = btn("", () => openProfile(false,true), { class: "button profile-button", title: "Editar identificação" });
+  syncButton=btn([svgIcon("refresh"),"Atualizar"],()=>void syncRemoteVotes({manual:true}),{class:"button sync-button",title:"Buscar versões novas em data/data.json"});
   const actions = el("div", { class: "header-actions" },
     headerProfile,
     btn([svgIcon("chart"), "Relatório"], openReport),
     btn([svgIcon("upload"), "Importar"], chooseImport),
+    syncButton,
     btn([svgIcon("download"), "Meus votos"], () => downloadPayload("individual"), { class: "button primary", title: "Exportar meus votos em JSON" })
   );
   headerStats = el("div", { class: "shell status-strip", "aria-label": "Resumo dos votos" });
@@ -815,7 +1011,7 @@ function buildShell() {
   page = el("div", { class: "content" });
   toastRoot = el("div", { class: "toast-root", "aria-live": "polite" });
   app.replaceChildren(header, el("div", { class: "shell" }, warning, page,
-    el("footer", { class: "app-footer" }, "Votação local · Os arquivos JSON permitem reunir votos por UID. As imagens são referências externas e podem estar indisponíveis.")), toastRoot);
+    el("footer", { class: "app-footer" }, "Votação local · Atualize para buscar novos votos publicados em data/data.json. As imagens são referências externas e podem estar indisponíveis.")), toastRoot);
   refreshHeader();
 }
 
@@ -1613,10 +1809,13 @@ async function init() {
     currentVoter();storageReady=true;recompute();
     buildShell();handleRoute();
     if(!currentVoter().name)openProfile(true);
+    void syncRemoteVotes();
     window.addEventListener("storage",event=>{
       if(event.key!==STORAGE.votes||!event.newValue)return;
       try {
-        const result=mergeVoters(parsePayload(JSON.parse(event.newValue),{strict:false}).incoming);
+        const payload=JSON.parse(event.newValue);
+        const result=mergeVoters(parsePayload(payload,{strict:false}).incoming);
+        mergeLocalSyncMeta(payload);
         if(result.changedVotes||result.changedNames||result.newPeople){recompute();refreshUI({force:true});}
       }catch{}
     });
