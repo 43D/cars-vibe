@@ -86,6 +86,41 @@ style.textContent = `
   .status-strip .red,.red{color:var(--red)}
   .status-strip .spacer{flex:1}
   .status-strip .storage-note{font-size:12px;color:var(--muted)}
+  .screen-nav{border-top:1px solid #293540;display:flex;gap:7px;align-items:center;padding-top:8px;padding-bottom:8px;overflow-x:auto;scrollbar-width:thin}
+  .screen-tab{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;border:1px solid transparent;background:transparent;color:var(--sub);padding:8px 12px;border-radius:7px;font-weight:700;font-size:13px}
+  .screen-tab:hover{background:var(--surface2);color:var(--text)}
+  .screen-tab[aria-current=page]{background:var(--surface2);border-color:#526575;color:var(--text)}
+  .screen-tab.approved[aria-current=page]{background:var(--green-bg);border-color:#479b71;color:var(--green)}
+  .screen-tab.rejected[aria-current=page]{background:var(--red-bg);border-color:#bc6c74;color:var(--red)}
+  .screen-count{font-size:11px;color:var(--sub);font-variant-numeric:tabular-nums}
+  .results-heading{align-items:center}
+  .results-heading-icon{display:grid;place-items:center;flex:none;width:44px;height:44px;border-radius:10px;border:1px solid}
+  .results-heading-icon.approved{color:var(--green);background:var(--green-bg);border-color:#479b71}
+  .results-heading-icon.rejected{color:var(--red);background:var(--red-bg);border-color:#bc6c74}
+  .results-actions{display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+  .results-filters{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:11px;border:1px solid var(--border);border-radius:9px;background:#151e26;margin-bottom:11px}
+  .results-filters .search{flex:1;min-width:200px}
+  .result-filter{display:flex;flex-direction:column;gap:4px;min-width:155px}
+  .result-filter>span{font-size:11px;color:var(--sub);font-weight:600}
+  .result-filter select{width:100%;max-width:260px}
+  .result-caption{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--sub);font-size:12px;margin:0 0 11px}
+  .result-caption .visible-count{margin-left:auto;white-space:nowrap}
+  .result-scope-row{display:flex;align-items:center;gap:8px;flex:1}
+  .result-scope-row .search{min-width:160px}
+  .results-actions .button{white-space:nowrap}
+  @media(max-width:650px){
+    .screen-nav{gap:4px;padding-top:6px;padding-bottom:6px}
+    .screen-tab{padding:7px 8px;font-size:12px}
+    .results-heading{align-items:stretch}
+    .results-actions{width:100%}
+    .results-actions>.button{flex:1;font-size:11px;padding:7px}
+    .results-filters{gap:8px;padding:8px}
+    .result-filter{flex:1 1 42%;min-width:120px}
+    .result-filter select{max-width:none}
+    .results-filters .search{flex:1 1 100%}
+    .result-caption{gap:7px}
+    .results-heading-icon{width:38px;height:38px}
+  }
   .progress-meter{height:5px;display:flex;overflow:hidden;background:#34424e;border-radius:5px;min-width:70px}
   .progress-meter .yes{background:var(--green)}
   .progress-meter .no{background:var(--red)}
@@ -407,11 +442,11 @@ let brands = [];
 let voters = new Map(); // uid -> {uid, name, nameUpdatedAt, votes: Map(carId -> record)}
 let aggregate = new Map(); // carId -> { approved, rejected, approvedBy, rejectedBy }
 let summaries = new Map();
-let view = { brand: null, openCars: new Set(), galleries: new Map(), brandSearch: "", modelSearch: "", filter: "all", sort: "family" };
+let view = { screen: "catalog", brand: null, openCars: new Set(), galleries: new Map(), brandSearch: "", modelSearch: "", resultScope: "mine", filter: "all", sort: "family" };
 let pendingVote = null;
 let profileDialog = null;
 let reportDialog = null;
-let page = null, headerStats = null, headerProfile = null, toastRoot = null, warning = null;
+let page = null, headerStats = null, headerProfile = null, screenNav = null, toastRoot = null, warning = null;
 let brandNodes = new Map(), modelNodes = new Map();
 let storageReady = false;
 
@@ -745,6 +780,21 @@ function refreshHeader() {
     el("span", { class: "storage-note" }, storageOK ? "Armazenamento local" : "Somente sessão")
   );
   updateWarning();
+  refreshScreenNav();
+}
+function refreshScreenNav() {
+  if (!screenNav) return;
+  let s = summaries.get(activeUid) || { approved:0, rejected:0 };
+  if(view.screen!=="catalog"&&view.resultScope!=="mine"){s={approved:0,rejected:0};for(const car of catalogue.cars){const d=scopeDecision(car.id);if(d!=="cleared")s[d]++;}}
+  const entries = [
+    ["catalog","Catálogo",null,null],
+    ["approved","Aprovados",svgIcon("check",16),s.approved],
+    ["rejected","Reprovados",svgIcon("x",16),s.rejected]
+  ];
+  screenNav.replaceChildren(...entries.map(([screen,label,icon,count])=>el("button",{
+    class:"screen-tab "+screen,type:"button","aria-current":view.screen===screen?"page":"false",
+    on:{click:()=>{if(screen===view.screen&&screen!=="catalog")return;screen==="catalog"?navigate(null):navigateResults(screen,view.screen==="catalog"?null:view.brand);}}
+  },icon,label,count===null?null:el("span",{class:"screen-count"},fmt(count)))));
 }
 function buildShell() {
   const heading = el("div", { class: "identity-title" },
@@ -760,7 +810,8 @@ function buildShell() {
   );
   headerStats = el("div", { class: "shell status-strip", "aria-label": "Resumo dos votos" });
   warning = el("div", { class: "storage-warning", hidden:true, role:"alert" });
-  const header = el("header", { class: "app-header" }, el("div", { class: "shell topbar" }, heading,actions), headerStats);
+  screenNav = el("nav",{class:"shell screen-nav","aria-label":"Telas do catálogo"});
+  const header = el("header", { class: "app-header" }, el("div", { class: "shell topbar" }, heading,actions), headerStats,screenNav);
   page = el("div", { class: "content" });
   toastRoot = el("div", { class: "toast-root", "aria-live": "polite" });
   app.replaceChildren(header, el("div", { class: "shell" }, warning, page,
@@ -768,49 +819,60 @@ function buildShell() {
   refreshHeader();
 }
 
-// The hash accepts repeated modelo= parameters. Legacy single-model links still work.
-function routeHash(brand, carIds = []) {
-  if (!brand) return "";
-  const params = new URLSearchParams({ marca: brand });
+// Repeated modelo= parameters and older links remain compatible.
+const SCREEN_TO_HASH = { approved:"aprovados", rejected:"reprovados" };
+function routeHash(brand, carIds = [], screen = "catalog") {
+  if (!brand && screen==="catalog") return "";
+  const params = new URLSearchParams();
+  if (screen!=="catalog") params.set("tela",SCREEN_TO_HASH[screen]);
+  if (brand) params.set("marca",brand);
   for (const id of (typeof carIds === "string" ? [carIds] : carIds || [])) {
     if (id) params.append("modelo", id);
   }
   return "#" + params.toString();
 }
-function navigate(brand, carIds = [], { replace = false } = {}) {
-  const url = location.pathname + location.search + routeHash(brand, carIds);
+function navigate(brand, carIds = [], { replace = false, screen = "catalog" } = {}) {
+  const url = location.pathname + location.search + routeHash(brand, carIds,screen);
   if (replace) history.replaceState(null, "", url);
   else history.pushState(null, "", url);
   handleRoute();
+}
+function navigateResults(screen, brand=null) {
+  if (screen!=="approved"&&screen!=="rejected") return;
+  navigate(brand,[],{screen});
 }
 function toggleModel(id) {
   const opened = new Set(view.openCars);
   if (opened.has(id)) opened.delete(id);
   else opened.add(id);
-  navigate(view.brand, opened, { replace:true });
+  navigate(view.brand, opened, { replace:true,screen:view.screen });
 }
 function handleRoute() {
   if (!catalogue) return;
   const params = new URLSearchParams(location.hash.slice(1));
+  const screen = params.get("tela")==="aprovados"?"approved":params.get("tela")==="reprovados"?"rejected":"catalog";
   const b = params.get("marca");
   const brand = b && brandMap.has(b) ? b : null;
-  const opened = new Set(brand ? params.getAll("modelo").filter(id => carById.get(id)?.brand === brand) : []);
-  const brandChanged = view.brand !== brand;
-  if (brandChanged) {
+  const opened = new Set((brand || screen!=="catalog") ? params.getAll("modelo").filter(id => carById.has(id)&&(!brand||carById.get(id).brand===brand)) : []);
+  const screenChanged = view.screen!==screen, brandChanged = view.brand!==brand;
+  if (screenChanged || brandChanged) {
+    const carryResultsSearch=view.screen!=="catalog"&&screen!=="catalog";
     stopBrandPreload();
-    view.brand = brand;
-    view.openCars = opened;
-    view.galleries = new Map();
-    view.modelSearch = "";
-    view.filter = "all";
+    view.screen=screen;
+    view.brand=brand;
+    view.openCars=opened;
+    view.galleries=new Map();
+    if (!carryResultsSearch) view.modelSearch="";
+    view.filter="all";
     renderPage();
-    if (brand) startBrandPreload(brand);
-    window.scrollTo({ top:0, behavior:"auto" });
+    refreshScreenNav();
+    if (brand&&screen==="catalog") startBrandPreload(brand);
+    window.scrollTo({top:0,behavior:"auto"});
   } else {
-    const changed = opened.size !== view.openCars.size || [...opened].some(id => !view.openCars.has(id));
-    view.openCars = opened;
+    const changed=opened.size!==view.openCars.size||[...opened].some(id=>!view.openCars.has(id));
+    view.openCars=opened;
     if (!page.hasChildNodes()) renderPage();
-    else if (brand && changed) syncOpenDetails();
+    else if ((brand||screen!=="catalog")&&changed) syncOpenDetails();
   }
 }
 window.addEventListener("popstate", handleRoute);
@@ -928,26 +990,92 @@ function compareModels(a,b) {
     || collator.compare(a.model,b.model)
     || collator.compare(a.id,b.id);
 }
-function getModelFilter() {
-  const q = normalize(view.modelSearch);
-  const terms = q.split(/\s+/).filter(Boolean);
-  const result = brandMap.get(view.brand).filter(car => {
-    const d = decisionFor(car.id);
-    const matchesVote = view.filter === "all" || d === view.filter;
-    if (!matchesVote) return false;
-    if (!terms.length) return true;
-    const text = normalize([car.model, car.productionYears, ...CATEGORIES.slice(1).flatMap(c=>asArray(car[c.key]).map(r=>r.name))].join(" "));
+function scopeDecision(carId,scope=view.resultScope) {
+  if (scope==="majority") {
+    const t=totals(carId);
+    return t.approved>t.rejected?"approved":t.rejected>t.approved?"rejected":"cleared";
+  }
+  if (scope.startsWith("voter:")) {
+    const vote=voters.get(scope.slice(6))?.votes.get(carId)?.decision;
+    return vote==="approved"||vote==="rejected"?vote:"cleared";
+  }
+  return decisionFor(carId);
+}
+function scopeLabel(scope=view.resultScope) {
+  if(scope==="majority") return "Consolidado (maioria)";
+  if(scope.startsWith("voter:")) return voters.get(scope.slice(6))?.name || "Votante";
+  return currentVoter().name ? "Meus votos · "+currentVoter().name : "Meus votos";
+}
+function getModelFilter(screen=view.screen) {
+  const q=normalize(view.modelSearch);
+  const terms=q.split(/\s+/).filter(Boolean);
+  const resultMode=screen!=="catalog";
+  const source=view.brand?brandMap.get(view.brand):catalogue.cars;
+  const result=source.filter(car=>{
+    const d=resultMode?scopeDecision(car.id):decisionFor(car.id);
+    const wanted=resultMode?screen:view.filter;
+    if(wanted!=="all"&&d!==wanted)return false;
+    if(!terms.length)return true;
+    const text=normalize([car.brand,car.model,car.productionYears,...CATEGORIES.slice(1).flatMap(c=>asArray(car[c.key]).map(r=>r.name))].join(" "));
     return terms.every(t=>text.includes(t));
   });
-  if (view.sort === "family") result.sort(compareModels);
-  else if (view.sort === "alphabetical") result.sort((a,b)=>collator.compare(a.model,b.model));
+  if(view.sort==="family")result.sort((a,b)=>collator.compare(a.brand,b.brand)||compareModels(a,b));
+  else if(view.sort==="alphabetical")result.sort((a,b)=>collator.compare(a.model,b.model)||collator.compare(a.brand,b.brand));
   return result;
 }
 function renderPage() {
-  modelNodes.clear(); brandNodes.clear();
-  if (!view.brand) renderBrands(); else renderBrand();
+  modelNodes.clear();brandNodes.clear();
+  if(view.screen!=="catalog")renderResults();
+  else if(!view.brand)renderBrands();else renderBrand();
 }
-let countEl = null, segmentWrap = null, modelsContainer = null, brandSubtitle = null, preloadStatus = null;
+let countEl=null,segmentWrap=null,modelsContainer=null,brandSubtitle=null,preloadStatus=null;
+let resultSubtitle=null,resultScopeSelect=null,resultCaption=null,resultExportButton=null,resultBothButton=null;
+function resultFilter(label,control){
+  return el("label",{class:"result-filter"},el("span",{},label),control);
+}
+function updateResultControls(){
+  if(view.screen==="catalog"||!resultScopeSelect)return;
+  const people=identifiedPeople().filter(v=>v.uid!==activeUid).sort((a,b)=>collator.compare(a.name,b.name)||collator.compare(a.uid,b.uid));
+  const options=[["mine","Meus votos"],["majority","Consolidado (maioria)"],...people.map(v=>["voter:"+v.uid,v.name+" · "+v.uid.slice(0,8)])];
+  if(!options.some(([value])=>value===view.resultScope))view.resultScope="mine";
+  resultScopeSelect.replaceChildren(...options.map(([value,label])=>el("option",{value},label)));
+  resultScopeSelect.value=view.resultScope;
+  const data=view.brand?brandMap.get(view.brand):catalogue.cars;
+  const yes=data.filter(c=>scopeDecision(c.id)==="approved").length;
+  const no=data.filter(c=>scopeDecision(c.id)==="rejected").length;
+  const n=view.screen==="approved"?yes:no;
+  resultSubtitle.textContent=fmt(n)+" "+(view.screen==="approved"?"aprovado(s)":"reprovado(s)")+" · "+scopeLabel();
+  resultCaption.textContent=view.resultScope==="majority"?"Maioria dos votos registrados; empates e modelos sem voto ficam de fora. Os botões alteram apenas seus votos.":view.resultScope==="mine"?"Os botões alteram seus votos.":"Os botões alteram apenas seus votos, não os da pessoa selecionada.";
+}
+function updateResultExportButtons(){
+  if(view.screen==="catalog")return;
+  if(resultExportButton)resultExportButton.disabled=!getModelFilter().length;
+  if(resultBothButton)resultBothButton.disabled=!getModelFilter("approved").length&&!getModelFilter("rejected").length;
+}
+function renderResults(){
+  const screen=view.screen,label=screen==="approved"?"Aprovados":"Reprovados";
+  resultSubtitle=el("p");
+  const icon=el("span",{class:"results-heading-icon "+screen,"aria-hidden":"true"},svgIcon(screen==="approved"?"check":"x",24));
+  resultExportButton=btn([svgIcon("download",15),"Exportar tela (Excel)"],()=>exportResultWorkbook(false),{class:"button primary"});
+  resultBothButton=btn([svgIcon("download",15),"Exportar ambas"],()=>exportResultWorkbook(true),{class:"button"});
+  const heading=el("div",{class:"page-top results-heading"},el("div",{class:"brand-heading"},icon,el("div",{},el("h2",{},label),resultSubtitle)),
+    el("div",{class:"results-actions"},resultExportButton,resultBothButton));
+  const brandSelect=el("select",{class:"brand-select","aria-label":"Filtrar por marca",on:{change:e=>navigateResults(screen,e.target.value||null)}},
+    el("option",{value:""},"Todas as marcas"),brands.map(b=>el("option",{value:b},b)));
+  brandSelect.value=view.brand||"";
+  resultScopeSelect=el("select",{class:"brand-select","aria-label":"Votos de",on:{change:e=>{view.resultScope=e.target.value;updateResultControls();refreshScreenNav();renderModelList();}}});
+  const sort=el("select",{class:"sort-select","aria-label":"Ordenação de modelos",on:{change:e=>{view.sort=e.target.value;renderModelList();}}},
+    el("option",{value:"family"},"Modelos semelhantes"),el("option",{value:"alphabetical"},"Ordem alfabética"),el("option",{value:"original"},"Ordem original"));
+  sort.value=view.sort;
+  const search=makeSearch("Buscar marca, modelo, ano ou projeto…",view.modelSearch,value=>{view.modelSearch=value;renderModelList();},"Buscar modelos");
+  const filters=el("div",{class:"results-filters"},resultFilter("Marca",brandSelect),resultFilter("Votos de",resultScopeSelect),resultFilter("Ordenação",sort),search);
+  resultCaption=el("span");
+  countEl=el("span",{class:"visible-count"});
+  const caption=el("div",{class:"result-caption"},resultCaption,countEl);
+  modelsContainer=el("div",{class:"model-list"});
+  page.replaceChildren(heading,filters,caption,modelsContainer);
+  updateResultControls();renderModelList();
+}
 function renderBrand() {
   const brand = view.brand;
   const allCars = brandMap.get(brand);
@@ -1002,7 +1130,7 @@ function makeModelNode(car) {
   const chevron = el("span",{class:"expand-chevron","aria-hidden":"true"});
   const titleButton = el("button",{class:"model-title-button",type:"button","aria-expanded":"false",
     on:{click:()=>toggleModel(id)}},
-    chevron,el("span",{class:"model-title-group"},el("span",{class:"model-name"},car.model),el("span",{class:"model-year"},car.productionYears || "Período não informado")));
+    chevron,el("span",{class:"model-title-group"},el("span",{class:"model-name"},car.model),el("span",{class:"model-year"},(view.screen!=="catalog"?car.brand+" · ":"")+(car.productionYears || "Período não informado"))));
   const meta = el("div",{class:"row-meta"});
   const totalPhotos = imageCount(car);
   if (totalPhotos) meta.append(el("span",{class:"tag"},`${totalPhotos} foto${totalPhotos!==1?"s":""} orig.`));
@@ -1040,8 +1168,12 @@ function renderModelList() {
   }
   modelsContainer.replaceChildren(fragment);
   countEl.textContent = `${fmt(filtered.length)} exibido(s)`;
-  if (!filtered.length) modelsContainer.append(el("div",{class:"empty"},el("strong",{},"Nenhum modelo encontrado"),"Altere a busca ou o filtro de votação."));
+  if (!filtered.length) {
+    const label=view.screen==="approved"?"Nenhum modelo aprovado":view.screen==="rejected"?"Nenhum modelo reprovado":"Nenhum modelo encontrado";
+    modelsContainer.append(el("div",{class:"empty"},el("strong",{},label),view.screen!=="catalog"?"Vote no catálogo, importe outros votos ou ajuste os filtros.":"Altere a busca ou o filtro de votação."));
+  }
   syncOpenDetails();
+  if(view.screen!=="catalog")updateResultExportButtons();
 }
 function syncOpenDetails() {
   for (const [id,node] of modelNodes) {
@@ -1063,7 +1195,11 @@ function syncOpenDetails() {
 function refreshUI({ modelChanged = null, force = false } = {}) {
   if (!page) return;
   refreshHeader();
-  if (!view.brand) for (const [brand,node] of brandNodes) updateBrandNode(brand,node);
+  if(view.screen!=="catalog"){
+    updateResultControls();
+    renderModelList();
+  }
+  else if (!view.brand) for (const [brand,node] of brandNodes) updateBrandNode(brand,node);
   else {
     updateBrandControls();
     if (force || (modelChanged && view.filter !== "all")) renderModelList();
@@ -1328,6 +1464,126 @@ function buildDetail(node) {
   const side=el("div",{class:"detail-side"},facts,voteDetails,refs);
   const detail=el("div",{class:"model-detail"},gallery.root,side);
   return detail;
+}
+
+// Spreadsheet export: self-contained XLSX (Office Open XML, uncompressed ZIP).
+// Inline strings keep model names, URLs and imported names as literal values,
+// including text beginning with "="; no formula execution and no CDN dependency.
+const XLSX_COLUMNS = [
+  ["Marca",24],["Modelo",36],["Ano(s) de fabricação",24],["Resultado",17],
+  ["Escopo da votação",34],["Votos aprovados",18],["Votos reprovados",18],
+  ["Aprovado por",38],["Reprovado por",38],["Filmes icônicos",46],
+  ["Bodykits / preparadoras",46],["Outras modificações visuais",48],
+  ["Imagem principal (URL)",46],["ID do modelo",38]
+];
+function resultSpreadsheetRows(screen){
+  const scope=scopeLabel();
+  return getModelFilter(screen).map(car=>{
+    const t=totals(car.id);
+    const names=list=>list.map(v=>v.name).sort(collator.compare).join("; ");
+    const references=key=>asArray(car[key]).map(r=>r.name||"").filter(Boolean).join("; ");
+    const url=asArray(car.images).map(x=>safeURL(x?.url)).find(Boolean)||"";
+    return [car.brand,car.model,car.productionYears||"",DECISION_LABEL[screen],scope,
+      t.approved,t.rejected,names(t.approvedBy),names(t.rejectedBy),
+      references("films"),references("bodykits"),references("otherModifications"),url,car.id];
+  });
+}
+function xmlText(value){
+  // Restrict text to characters allowed in XML 1.0, and keep literal user data.
+  return String(value??"").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g,"")
+    .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+    .replace(/"/g,"&quot;").replace(/'/g,"&apos;");
+}
+function xlsxColumn(index){
+  let out="";
+  for(let n=index+1;n>0;n=Math.floor((n-1)/26))out=String.fromCharCode(65+(n-1)%26)+out;
+  return out;
+}
+const XML_HEAD='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+const NS_SHEET="http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const NS_REL="http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+function xlsxSheet(rows){
+  const data=[XLSX_COLUMNS.map(x=>x[0]),...rows];
+  const end=xlsxColumn(XLSX_COLUMNS.length-1)+data.length;
+  const line=(row,r)=>'<row r="'+(r+1)+'"'+(r===0?' ht="25" customHeight="1"':'')+'>'+
+    row.map((value,c)=>{
+      const addr=xlsxColumn(c)+(r+1),style=r===0?1:0;
+      if(typeof value==="number"&&Number.isFinite(value))return '<c r="'+addr+'" s="'+style+'"><v>'+value+'</v></c>';
+      return '<c r="'+addr+'" s="'+style+'" t="inlineStr"><is><t xml:space="preserve">'+xmlText(value)+'</t></is></c>';
+    }).join("")+'</row>';
+  return XML_HEAD+'<worksheet xmlns="'+NS_SHEET+'"><dimension ref="A1:'+end+'"/>'+
+    '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>'+
+    '<sheetFormatPr defaultRowHeight="17"/><cols>'+XLSX_COLUMNS.map((c,i)=>'<col min="'+(i+1)+'" max="'+(i+1)+'" width="'+c[1]+'" customWidth="1"/>').join("")+'</cols>'+
+    '<sheetData>'+data.map(line).join("")+'</sheetData><autoFilter ref="A1:'+end+'"/></worksheet>';
+}
+function xlsxStyles(){
+  return XML_HEAD+'<styleSheet xmlns="'+NS_SHEET+'">'+
+    '<fonts count="2"><font><sz val="11"/><name val="Calibri"/><color rgb="FF17232D"/></font><font><b/><sz val="11"/><name val="Calibri"/><color rgb="FFFFFFFF"/></font></fonts>'+
+    '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1B3542"/><bgColor indexed="64"/></patternFill></fill></fills>'+
+    '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'+
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'+
+    '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf></cellXfs>'+
+    '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+}
+function xlsxParts(sheets){
+  const relbase="http://schemas.openxmlformats.org/package/2006/relationships";
+  const parts=[
+    ["[Content_Types].xml",XML_HEAD+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'+sheets.map((_,i)=>'<Override PartName="/xl/worksheets/sheet'+(i+1)+'.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join("")+'</Types>'],
+    ["_rels/.rels",XML_HEAD+'<Relationships xmlns="'+relbase+'"><Relationship Id="rId1" Type="'+NS_REL+'/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
+    ["xl/workbook.xml",XML_HEAD+'<workbook xmlns="'+NS_SHEET+'" xmlns:r="'+NS_REL+'"><bookViews><workbookView activeTab="0"/></bookViews><sheets>'+sheets.map((sheet,i)=>'<sheet name="'+xmlText(sheet.name)+'" sheetId="'+(i+1)+'" r:id="rId'+(i+1)+'"/>').join("")+'</sheets></workbook>'],
+    ["xl/_rels/workbook.xml.rels",XML_HEAD+'<Relationships xmlns="'+relbase+'">'+sheets.map((_,i)=>'<Relationship Id="rId'+(i+1)+'" Type="'+NS_REL+'/worksheet" Target="worksheets/sheet'+(i+1)+'.xml"/>').join("")+'<Relationship Id="rId'+(sheets.length+1)+'" Type="'+NS_REL+'/styles" Target="styles.xml"/></Relationships>'],
+    ["xl/styles.xml",xlsxStyles()]
+  ];
+  sheets.forEach((sheet,i)=>parts.push(["xl/worksheets/sheet"+(i+1)+".xml",xlsxSheet(sheet.rows)]));
+  return parts;
+}
+function crc32(bytes){
+  let crc=0xffffffff;
+  for(const b of bytes){
+    crc^=b;
+    for(let k=0;k<8;k++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);
+  }
+  return (crc^0xffffffff)>>>0;
+}
+function zipStore(parts){
+  const enc=new TextEncoder(),local=[],central=[];
+  let offset=0,centralLength=0;
+  for(const [path,text] of parts){
+    const name=enc.encode(path),bytes=enc.encode(text),crc=crc32(bytes);
+    const lh=new Uint8Array(30+name.length),a=new DataView(lh.buffer);
+    a.setUint32(0,0x04034b50,true);a.setUint16(4,20,true);a.setUint16(6,0x0800,true);
+    a.setUint16(12,33,true);a.setUint32(14,crc,true);a.setUint32(18,bytes.length,true);a.setUint32(22,bytes.length,true);a.setUint16(26,name.length,true);
+    lh.set(name,30);
+    const ch=new Uint8Array(46+name.length),b=new DataView(ch.buffer);
+    b.setUint32(0,0x02014b50,true);b.setUint16(4,20,true);b.setUint16(6,20,true);b.setUint16(8,0x0800,true);
+    b.setUint16(14,33,true);b.setUint32(16,crc,true);b.setUint32(20,bytes.length,true);b.setUint32(24,bytes.length,true);b.setUint16(28,name.length,true);b.setUint32(42,offset,true);
+    ch.set(name,46);
+    local.push(lh,bytes);central.push(ch);offset+=lh.length+bytes.length;centralLength+=ch.length;
+  }
+  const end=new Uint8Array(22),e=new DataView(end.buffer);
+  e.setUint32(0,0x06054b50,true);e.setUint16(8,parts.length,true);e.setUint16(10,parts.length,true);
+  e.setUint32(12,centralLength,true);e.setUint32(16,offset,true);
+  return new Blob([...local,...central,end],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+}
+function makeResultWorkbook(both=false){
+  const screens=both?["approved","rejected"]:[view.screen];
+  return zipStore(xlsxParts(screens.map(screen=>({name:screen==="approved"?"Aprovados":"Reprovados",rows:resultSpreadsheetRows(screen)}))));
+}
+function exportResultWorkbook(both=false){
+  if(view.screen==="catalog")return;
+  readDisk();recompute();refreshUI({force:true});
+  const screens=both?["approved","rejected"]:[view.screen];
+  const n=screens.reduce((sum,screen)=>sum+getModelFilter(screen).length,0);
+  if(!n){toast("Nenhum modelo corresponde aos filtros.","error");return;}
+  const blob=makeResultWorkbook(both);
+  const slug=normalize(scopeLabel()).replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,65)||"votos";
+  const brand=view.brand?"-"+normalize(view.brand).replace(/[^a-z0-9]+/g,"-"):"";
+  const name="cars-vibe-"+(both?"resultados":SCREEN_TO_HASH[view.screen])+"-"+slug+brand+"-"+now().slice(0,10)+".xlsx";
+  const objectURL=URL.createObjectURL(blob);
+  const a=el("a",{href:objectURL,download:name});
+  document.body.append(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(objectURL),3000);
+  toast("Planilha preparada: "+fmt(n)+" modelo(s).");
 }
 
 function validateCatalogue(data) {
