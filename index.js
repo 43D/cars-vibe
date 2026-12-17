@@ -24,6 +24,9 @@ const DECISIONS = new Set(["approved", "rejected", "cleared"]);
 const DECISION_LABEL = { approved: "Aprovado", rejected: "Reprovado", cleared: "Pendente" };
 const DATE_MIN = "1970-01-01T00:00:00.000Z";
 const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
+const PRELOAD_CONCURRENCY = 5;
+const PRELOAD_TIMEOUT_MS = 15000;
+const PRELOAD_REUSE_MS = 5 * 60 * 1000;
 const collator = new Intl.Collator("pt-BR", { sensitivity: "base", numeric: true });
 const number = new Intl.NumberFormat("pt-BR");
 let app = document.querySelector("#catalog-app");
@@ -130,10 +133,16 @@ style.textContent = `
   .model-list{display:flex;flex-direction:column;gap:6px}
   .model-card{border:1px solid var(--border);border-radius:10px;background:var(--surface);overflow:hidden}
   .model-card.open{border-color:#537b84}
-  .model-row{display:flex;align-items:center;gap:12px;min-height:70px;padding:9px 11px}
+  .model-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto) auto;align-items:center;gap:12px;min-height:70px;padding:9px 11px}
   .model-title-button{flex:1;min-width:0;padding:3px 4px;text-align:left;background:none;color:var(--text);border:0;display:flex;align-items:center;gap:10px}
   .model-title-button:hover .model-name{color:var(--accent)}
-  .expand-chevron{display:grid;place-items:center;width:24px;height:24px;flex:none;font-size:20px;color:var(--muted);border:1px solid var(--border);border-radius:6px}
+  .expand-chevron{position:relative;display:block;width:24px;height:24px;flex:none;color:var(--muted);border:1px solid var(--border);border-radius:6px}
+  .expand-chevron::before,.expand-chevron::after{content:"";position:absolute;inset:0;margin:auto;background:currentColor;border-radius:1px}
+  .expand-chevron::before{width:11px;height:2px}
+  .expand-chevron::after{width:2px;height:11px}
+  .model-card.open .expand-chevron{color:var(--accent);border-color:#4f9697;background:var(--accent-dark)}
+  .model-card.open .expand-chevron::after{display:none}
+  .model-title-button:hover .expand-chevron{color:var(--accent);border-color:var(--accent)}
   .model-title-group{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
   .model-name{font-size:15px;font-weight:700;line-height:1.25;overflow-wrap:anywhere}
   .model-year{color:var(--sub);font-size:12px;overflow-wrap:anywhere}
@@ -141,12 +150,22 @@ style.textContent = `
   .tag{display:inline-flex;align-items:center;gap:4px;border:1px solid #40515f;border-radius:5px;padding:3px 6px;color:var(--sub);font-size:11px;white-space:nowrap;font-weight:550}
   .tag.review{color:var(--amber);border-color:#66532f;background:#362e20}
   .tag.none{color:var(--muted)}
-  .vote-box{display:flex;gap:4px;flex:none;align-items:center}
-  .vote-button{border:1px solid var(--border);background:#19232d;color:var(--sub);padding:7px 9px;min-height:34px;display:inline-flex;align-items:center;justify-content:center;gap:5px;font-weight:650;border-radius:7px;font-size:12px}
-  .vote-button.approve:hover,.vote-button.approve[aria-pressed=true]{background:var(--green-bg);border-color:#479b71;color:var(--green)}
-  .vote-button.reject:hover,.vote-button.reject[aria-pressed=true]{background:var(--red-bg);border-color:#bc6c74;color:var(--red)}
-  .vote-button[aria-pressed=true]{box-shadow:0 0 0 1px currentColor inset}
-  .vote-tally{display:flex;gap:7px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap;justify-content:flex-end}
+  .vote-area{display:flex;flex:none;align-items:center;gap:10px;border-left:1px solid #41515d;padding-left:12px}
+  .vote-box{display:flex;gap:6px;flex:none;align-items:center}
+  .vote-button{border:1px solid;min-height:36px;padding:7px 10px;display:inline-flex;align-items:center;justify-content:center;gap:5px;font-weight:700;border-radius:7px;font-size:12px;transition:background .13s,border-color .13s,color .13s}
+  .vote-button.approve{background:#17372b;color:#91edba;border-color:#57b984}
+  .vote-button.reject{background:#3c242b;color:#ffb2b4;border-color:#df8189}
+  .vote-button.approve:hover{background:#214f3a;border-color:#99efb9;color:#bbf8d0}
+  .vote-button.reject:hover{background:#592d38;border-color:#ffafb4;color:#ffd0d2}
+  .vote-button.approve[aria-pressed=true]{background:#55d891;border-color:#55d891;color:#09291b;box-shadow:0 0 0 1px #0d5836 inset}
+  .vote-button.reject[aria-pressed=true]{background:#f18189;border-color:#f18189;color:#361118;box-shadow:0 0 0 1px #8d2635 inset}
+  .vote-button[aria-pressed=true]:hover{filter:brightness(1.12)}
+  .vote-button svg{flex:none}
+  .vote-button:active{transform:translateY(1px)}
+  .sort-select{background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 10px;min-height:39px;font-size:12px;max-width:100%}
+  .preload-status{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;margin-top:4px}
+  .preload-status strong{color:var(--sub);font-weight:650}
+  .vote-tally{display:flex;gap:7px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap;justify-content:flex-end;min-width:50px}
   .vote-tally span{font-weight:650}
   .model-detail{border-top:1px solid var(--border);padding:14px;background:#161e26;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(260px,.9fr);gap:16px}
   .gallery{min-width:0}
@@ -271,18 +290,19 @@ style.textContent = `
     .segments{width:100%;justify-content:space-between}
     .segments button{font-size:11px;padding:6px 7px}
     .segments button .filter-count{margin-left:3px;font-size:10px}
-    .model-row{gap:5px;flex-wrap:wrap;padding:7px 8px}
-    .model-title-button{flex-basis:68%;gap:6px;padding-left:0}
+    .model-row{grid-template-columns:minmax(0,1fr) auto;gap:5px 8px;padding:8px}
+    .model-title-button{grid-column:1;grid-row:1;gap:6px;padding-left:0}
+    .sort-select{flex:1;min-width:135px}
     .model-title-group{gap:3px}
     .model-name{font-size:14px}
     .model-year{font-size:11px}
-    .model-title-button .expand-chevron{width:21px;height:21px;font-size:16px}
-    .row-meta{order:3;flex:1;justify-content:flex-start;padding-left:27px;gap:4px;flex-wrap:wrap}
+    .model-title-button .expand-chevron{width:21px;height:21px}
+    .row-meta{grid-column:1;grid-row:2;justify-content:flex-start;padding-left:27px;gap:4px;min-width:0;flex-wrap:wrap}
     .row-meta .tag:nth-child(n+3){display:inline-flex}
     .tag{font-size:10px;padding:2px 4px}
-    .vote-box{margin-left:auto}
-    .vote-button{min-height:32px;padding:6px 9px;min-width:33px}
-    .vote-tally{order:4;justify-content:flex-end}
+    .vote-area{grid-column:2;grid-row:1 / span 2;align-self:stretch;flex-direction:column;justify-content:center;gap:5px;padding-left:8px}
+    .vote-button{min-height:34px;padding:6px 9px;min-width:34px}
+    .vote-tally{justify-content:center;min-width:0}
     .model-detail{grid-template-columns:1fr;padding:9px;gap:10px}
     .image-frame{height:210px}
     .gallery-tabs{gap:4px}
@@ -387,9 +407,8 @@ let brands = [];
 let voters = new Map(); // uid -> {uid, name, nameUpdatedAt, votes: Map(carId -> record)}
 let aggregate = new Map(); // carId -> { approved, rejected, approvedBy, rejectedBy }
 let summaries = new Map();
-let view = { brand: null, carId: null, brandSearch: "", modelSearch: "", filter: "all", gallery: null };
+let view = { brand: null, openCars: new Set(), galleries: new Map(), brandSearch: "", modelSearch: "", filter: "all", sort: "family" };
 let pendingVote = null;
-let currentOpen = null;
 let profileDialog = null;
 let reportDialog = null;
 let page = null, headerStats = null, headerProfile = null, toastRoot = null, warning = null;
@@ -749,38 +768,50 @@ function buildShell() {
   refreshHeader();
 }
 
-function routeHash(brand, carId) {
+// The hash accepts repeated modelo= parameters. Legacy single-model links still work.
+function routeHash(brand, carIds = []) {
   if (!brand) return "";
   const params = new URLSearchParams({ marca: brand });
-  if (carId) params.set("modelo", carId);
+  for (const id of (typeof carIds === "string" ? [carIds] : carIds || [])) {
+    if (id) params.append("modelo", id);
+  }
   return "#" + params.toString();
 }
-function navigate(brand, carId = null, { replace = false } = {}) {
-  const hash = routeHash(brand, carId);
-  const url = location.pathname + location.search + hash;
+function navigate(brand, carIds = [], { replace = false } = {}) {
+  const url = location.pathname + location.search + routeHash(brand, carIds);
   if (replace) history.replaceState(null, "", url);
   else history.pushState(null, "", url);
   handleRoute();
+}
+function toggleModel(id) {
+  const opened = new Set(view.openCars);
+  if (opened.has(id)) opened.delete(id);
+  else opened.add(id);
+  navigate(view.brand, opened, { replace:true });
 }
 function handleRoute() {
   if (!catalogue) return;
   const params = new URLSearchParams(location.hash.slice(1));
   const b = params.get("marca");
   const brand = b && brandMap.has(b) ? b : null;
-  const m = params.get("modelo");
-  const carId = m && carById.get(m)?.brand === brand ? m : null;
+  const opened = new Set(brand ? params.getAll("modelo").filter(id => carById.get(id)?.brand === brand) : []);
   const brandChanged = view.brand !== brand;
   if (brandChanged) {
-    view.brand = brand; view.carId = carId; view.modelSearch = ""; view.filter = "all"; view.gallery = null;
-    renderPage(); window.scrollTo({ top:0, behavior:"auto" });
-  } else if (view.carId !== carId) {
-    view.carId = carId; view.gallery = null;
-    if (brand) {
-      if (carId && !modelNodes.has(carId)) { view.modelSearch = ""; view.filter="all"; renderPage(); }
-      else toggleDetail(carId);
-      if (carId) requestAnimationFrame(() => modelNodes.get(carId)?.card.scrollIntoView({ block:"nearest", behavior:"auto" }));
-    } else renderPage();
-  } else if (!page.hasChildNodes()) renderPage();
+    stopBrandPreload();
+    view.brand = brand;
+    view.openCars = opened;
+    view.galleries = new Map();
+    view.modelSearch = "";
+    view.filter = "all";
+    renderPage();
+    if (brand) startBrandPreload(brand);
+    window.scrollTo({ top:0, behavior:"auto" });
+  } else {
+    const changed = opened.size !== view.openCars.size || [...opened].some(id => !view.openCars.has(id));
+    view.openCars = opened;
+    if (!page.hasChildNodes()) renderPage();
+    else if (brand && changed) syncOpenDetails();
+  }
 }
 window.addEventListener("popstate", handleRoute);
 window.addEventListener("hashchange", handleRoute);
@@ -835,10 +866,72 @@ function specialCounts(c) {
 function candidateCount(c) {
   return asArray(c.imageCandidates).length + CATEGORIES.slice(1).reduce((sum,cat)=>sum + asArray(c[cat.key]).reduce((n,r)=>n+asArray(r.imageCandidates).length,0),0);
 }
+// The default order keeps generations, trims and related performance series contiguous.
+const FAMILY_ALIASES = {
+  "Audi": [
+    [/^(?:sport )?quattro\b/, "quattro"],
+    [/^(?:a|s|rs)\s*([1-8])\b/, m => "a" + m[1]],
+    [/^(?:rs\s*)?q\s*([1-8])\b/, m => "q" + m[1]],
+    [/^(?:rs )?e-tron gt\b/, "e-tron gt"]
+  ],
+  "BMW": [
+    [/^(?:serie\s*([1-8])|m([1-8]))\b/, m => "serie " + (m[1] || m[2])],
+    [/^([1-8])\d{2}\s*(?:csi|ci|i|d)\b/, m => "serie " + m[1]]
+  ],
+  "Toyota": [
+    [/^(?:gr )?supra\b/, "supra"],
+    [/^(?:grmn |gr )?yaris\b/, "yaris"],
+    [/^(?:gr )?corolla\b|^ae86\b/, "corolla"],
+    [/^celica\b/, "celica"], [/^mr[ -]?(?:2|s)\b/, "mr2"],
+    [/^(?:gt|gr)86\b/, "86"], [/^land cruiser\b/, "land cruiser"]
+  ],
+  "Nissan": [
+    [/^skyline\b|^gt-r\b/, "skyline gt-r"],
+    [/^(?:datsun )?(?:24[0]z|26[0]z|28[0]z|280zx|300zx|350z|370z|z)(?:\b|$)/, "z"],
+    [/^silvia\b|^(?:180|200|240)sx\b/, "silvia"]
+  ],
+  "Subaru": [[/^(?:impreza|wrx)\b/, "impreza wrx"]],
+  "Mercedes-Benz": [
+    [/^classe\s+([a-z])\b/, m => "classe " + m[1]],
+    [/^(?:\d{3} sl|sl r\d+|slr)\b/, "sl"]
+  ],
+  "Mercedes-AMG": [
+    [/^([acegs])\s+\d{2}\b/, m => "classe " + m[1]],
+    [/^(?:amg gt|gt 63)\b/, "amg gt"], [/^clk\b/, "clk"]
+  ],
+  "Ferrari": [
+    [/^(?:f430|430)\b/, "430"], [/^(?:f512|512)\b/, "512"],
+    [/^f12(?:berlinetta|tdf)\b/, "f12"], [/^sf90\b/, "sf90"]
+  ],
+  "Alfa Romeo": [[/^(?:1750 gtv|2000 gtv|gtv)\b/, "gtv"]],
+  "Ford": [[/^mustang\b/, "mustang"], [/^f[- ]?150\b/, "f-150"], [/^sierra\b/, "sierra"]],
+  "Honda": [[/^nsx(?:-|\b)/, "nsx"], [/^s2000\b/, "s2000"], [/^cr-x\b/, "cr-x"]],
+  "Volkswagen": [[/^(?:new beetle|fusca|beetle)\b/, "beetle"], [/^golf\b/, "golf"]],
+  "Hyundai": [[/^ioniq\s+([56])\b/, m => "ioniq " + m[1]]]
+};
+function modelFamily(car) {
+  const name = normalize(car.model);
+  for (const [pattern,key] of FAMILY_ALIASES[car.brand] || []) {
+    const match = name.match(pattern);
+    if (match) return typeof key === "function" ? key(match) : key;
+  }
+  // Exact first model token prevents merging short names such as Gol and Golf.
+  const compound = name.match(/^(?:classe|serie|land cruiser|model|continental|range rover|grand|type|city|concept)\s+[\w-]+/);
+  return compound?.[0] || name.match(/^[\w]+(?:[-'][\w]+)*/)?.[0] || name;
+}
+function modelFirstYear(car) {
+  return Number(String(car.productionYears || "").match(/\b(?:18|19|20)\d{2}\b/)?.[0]) || 9999;
+}
+function compareModels(a,b) {
+  return collator.compare(modelFamily(a),modelFamily(b))
+    || modelFirstYear(a)-modelFirstYear(b)
+    || collator.compare(a.model,b.model)
+    || collator.compare(a.id,b.id);
+}
 function getModelFilter() {
   const q = normalize(view.modelSearch);
   const terms = q.split(/\s+/).filter(Boolean);
-  return brandMap.get(view.brand).filter(car => {
+  const result = brandMap.get(view.brand).filter(car => {
     const d = decisionFor(car.id);
     const matchesVote = view.filter === "all" || d === view.filter;
     if (!matchesVote) return false;
@@ -846,12 +939,15 @@ function getModelFilter() {
     const text = normalize([car.model, car.productionYears, ...CATEGORIES.slice(1).flatMap(c=>asArray(car[c.key]).map(r=>r.name))].join(" "));
     return terms.every(t=>text.includes(t));
   });
+  if (view.sort === "family") result.sort(compareModels);
+  else if (view.sort === "alphabetical") result.sort((a,b)=>collator.compare(a.model,b.model));
+  return result;
 }
 function renderPage() {
-  currentOpen = null; modelNodes.clear(); brandNodes.clear();
+  modelNodes.clear(); brandNodes.clear();
   if (!view.brand) renderBrands(); else renderBrand();
 }
-let countEl = null, segmentWrap = null, modelsContainer = null, brandSubtitle = null;
+let countEl = null, segmentWrap = null, modelsContainer = null, brandSubtitle = null, preloadStatus = null;
 function renderBrand() {
   const brand = view.brand;
   const allCars = brandMap.get(brand);
@@ -866,16 +962,22 @@ function renderBrand() {
       btn("‹ Todas as marcas",()=>navigate(null),{class:"button subtle"}), previous,select,next,
       el("span",{class:"brand-position"},`${pos+1} de ${brands.length}`),el("span",{class:"nav-fill"})));
   brandSubtitle = el("p");
+  preloadStatus = el("div",{class:"preload-status"});
   const title = el("div",{class:"page-top"},el("div",{class:"brand-heading"},
     el("div",{class:"brand-icon big","aria-hidden":"true"},brandInitials(brand)),
-    el("div",{},el("h2",{},brand),brandSubtitle)));
+    el("div",{},el("h2",{},brand),brandSubtitle,preloadStatus)));
   const filter = makeSearch("Buscar modelo, ano ou projeto…",view.modelSearch,value=>{
     view.modelSearch = value;
     renderModelList();
   },"Buscar modelos da marca");
   segmentWrap = el("div",{class:"segments","aria-label":"Filtrar meus votos"});
   countEl = el("span",{class:"visible-count"});
-  const tools = el("div",{class:"model-tools"},filter,segmentWrap,countEl);
+  const sortSelect = el("select",{class:"sort-select","aria-label":"Ordenação de modelos",on:{change:e=>{view.sort=e.target.value;renderModelList();}}},
+    el("option",{value:"family"},"Modelos semelhantes"),
+    el("option",{value:"alphabetical"},"Ordem alfabética"),
+    el("option",{value:"original"},"Ordem original"));
+  sortSelect.value = view.sort;
+  const tools = el("div",{class:"model-tools"},filter,sortSelect,segmentWrap,countEl);
   modelsContainer = el("div",{class:"model-list"});
   page.replaceChildren(nav,title,tools,modelsContainer);
   updateBrandControls(); renderModelList();
@@ -897,9 +999,9 @@ function updateBrandControls() {
 }
 function makeModelNode(car) {
   const id = car.id, refs = specialCounts(car);
-  const chevron = el("span",{class:"expand-chevron","aria-hidden":"true"},"+");
+  const chevron = el("span",{class:"expand-chevron","aria-hidden":"true"});
   const titleButton = el("button",{class:"model-title-button",type:"button","aria-expanded":"false",
-    on:{click:()=>navigate(view.brand,view.carId===id?null:id,{replace:true})}},
+    on:{click:()=>toggleModel(id)}},
     chevron,el("span",{class:"model-title-group"},el("span",{class:"model-name"},car.model),el("span",{class:"model-year"},car.productionYears || "Período não informado")));
   const meta = el("div",{class:"row-meta"});
   const totalPhotos = imageCount(car);
@@ -914,7 +1016,7 @@ function makeModelNode(car) {
   const no = btn([svgIcon("x",14),el("span",{class:"decision-text"},"Reprovar")],()=>vote(id,"rejected"),
     {class:"vote-button reject","aria-label":`Reprovar ${car.model}`,"aria-pressed":"false",title:"Reprovar; clique novamente para remover"});
   const tally = el("div",{class:"vote-tally",title:"Total de todos os votantes importados, incluindo você"});
-  const row = el("div",{class:"model-row"}, titleButton,meta,el("div",{class:"vote-box"},yes,no),tally);
+  const row = el("div",{class:"model-row"}, titleButton,meta,el("div",{class:"vote-area"},el("div",{class:"vote-box"},yes,no),tally));
   const card = el("article",{class:"model-card",dataset:{carId:id}},row);
   const node = {card,chevron,titleButton,yes,no,tally,detail:null,detailVote:null,car};
   updateModelNode(node); return node;
@@ -929,38 +1031,34 @@ function updateModelNode(node) {
 function renderModelList() {
   if (!modelsContainer) return;
   const filtered = getModelFilter();
-  const opened = view.carId;
-  const galleryState = view.gallery;
-  modelNodes = new Map(); modelsContainer.replaceChildren(); currentOpen = null;
   const fragment = document.createDocumentFragment();
   for (const car of filtered) {
-    const node = makeModelNode(car); modelNodes.set(car.id,node); fragment.append(node.card);
+    let node = modelNodes.get(car.id);
+    if (!node) { node = makeModelNode(car); modelNodes.set(car.id,node); }
+    else updateModelNode(node);
+    fragment.append(node.card);
   }
-  modelsContainer.append(fragment);
+  modelsContainer.replaceChildren(fragment);
   countEl.textContent = `${fmt(filtered.length)} exibido(s)`;
   if (!filtered.length) modelsContainer.append(el("div",{class:"empty"},el("strong",{},"Nenhum modelo encontrado"),"Altere a busca ou o filtro de votação."));
-  if (opened && modelNodes.has(opened)) { view.gallery = galleryState; toggleDetail(opened); }
-  else if (opened) {
-    view.carId = null; view.gallery = null;
-    history.replaceState(null,"",location.pathname+location.search+routeHash(view.brand,null));
-  }
+  syncOpenDetails();
 }
-function toggleDetail(id) {
-  if (currentOpen) {
-    currentOpen.detail?.remove(); currentOpen.detail = null; currentOpen.detailVote = null;
-    currentOpen.card.classList.remove("open");
-    currentOpen.titleButton.setAttribute("aria-expanded","false");
-    currentOpen.chevron.textContent = "+";
-    currentOpen = null;
+function syncOpenDetails() {
+  for (const [id,node] of modelNodes) {
+    const opened = view.openCars.has(id);
+    if (opened && !node.detail) {
+      node.card.classList.add("open");
+      node.titleButton.setAttribute("aria-expanded","true");
+      node.detail = buildDetail(node);
+      node.card.append(node.detail);
+    } else if (!opened && node.detail) {
+      node.detail.remove();
+      node.detail = null;
+      node.detailVote = null;
+      node.card.classList.remove("open");
+      node.titleButton.setAttribute("aria-expanded","false");
+    }
   }
-  if (!id || !modelNodes.has(id)) return;
-  const node = modelNodes.get(id);
-  currentOpen = node;
-  node.card.classList.add("open");
-  node.titleButton.setAttribute("aria-expanded","true");
-  node.chevron.textContent = "−";
-  node.detail = buildDetail(node);
-  node.card.append(node.detail);
 }
 function refreshUI({ modelChanged = null, force = false } = {}) {
   if (!page) return;
@@ -988,8 +1086,78 @@ function collectSlides(car) {
   for (const c of CATEGORIES.slice(1)) for (const ref of asArray(car[c.key])) {
     add(ref,c.key,ref.name || "Referência",ref.id,ref.relationship);
   }
-  // Each carousel loads only its current image. Review candidates are separate.
+  // The brand preloader also consumes this list; review candidates come last.
   return {normal,review,missing};
+}
+// Limit the number of speculative downloads, and cancel the old queue when switching brands.
+let preloadJob = null;
+const preloadedRecently = new Map();
+function preloadURLs(cars) {
+  const primary = [], remaining = [], review = [];
+  for (const car of cars) {
+    const slides = collectSlides(car);
+    if (slides.normal.length) {
+      primary.push(safeURL(slides.normal[0].image.url));
+      remaining.push(...slides.normal.slice(1).map(s=>safeURL(s.image.url)));
+    } else if (slides.review.length) {
+      primary.push(safeURL(slides.review[0].image.url));
+    }
+    review.push(...slides.review.map(s=>safeURL(s.image.url)));
+  }
+  return [...new Set([...primary,...remaining,...review].filter(Boolean))];
+}
+function stopBrandPreload() {
+  const job = preloadJob;
+  preloadJob = null;
+  if (!job) return;
+  for (const [img,timer] of job.active) {
+    clearTimeout(timer);
+    img.onload = img.onerror = null;
+    img.removeAttribute("src");
+  }
+  job.active.clear();
+}
+function startBrandPreload(brand) {
+  stopBrandPreload();
+  const urls = preloadURLs([...brandMap.get(brand)].sort(compareModels));
+  const job = { urls, index:0, done:0, failed:0, active:new Map() };
+  preloadJob = job;
+  function status() {
+    if (preloadJob !== job || !preloadStatus) return;
+    const total=urls.length;
+    if (!total) preloadStatus.textContent = "Sem imagens para pré-carregar";
+    else preloadStatus.textContent = `${job.done===total?"Pré-carregamento concluído":"Pré-carregando fotos"}: ${fmt(job.done)}/${fmt(total)}${job.failed?" · "+fmt(job.failed)+" com falha":""}`;
+  }
+  function pump() {
+    if (preloadJob !== job) return;
+    while (job.active.size < PRELOAD_CONCURRENCY && job.index < urls.length) {
+      const url=urls[job.index++];
+      const cached=preloadedRecently.get(url);
+      if (cached && Date.now()-cached < PRELOAD_REUSE_MS) { job.done++; continue; }
+      const img=new Image();
+      img.referrerPolicy="no-referrer";
+      img.decoding="async";
+      img.fetchPriority="low";
+      const finish=ok=>{
+        if (!job.active.has(img)) return;
+        clearTimeout(job.active.get(img));
+        job.active.delete(img);
+        img.onload=img.onerror=null;
+        if (preloadJob!==job) return;
+        job.done++;
+        if (ok) preloadedRecently.set(url,Date.now());
+        else { job.failed++; img.removeAttribute("src"); }
+        status();
+        pump();
+      };
+      job.active.set(img,setTimeout(()=>finish(false),PRELOAD_TIMEOUT_MS));
+      img.onload=()=>finish(true);
+      img.onerror=()=>finish(false);
+      img.src=url;
+    }
+    status();
+  }
+  pump();
 }
 function buildGallery(car) {
   const slides = collectSlides(car);
@@ -1001,8 +1169,8 @@ function buildGallery(car) {
   const footer = el("div",{class:"gallery-footer"},cap,count);
   const links = el("div",{class:"gallery-links"});
   const thumbs = el("div",{class:"gallery-thumbs","aria-label":"Selecionar imagem"});
-  const state = view.gallery?.carId === car.id ? view.gallery : {carId:car.id,filter:"all",index:0};
-  view.gallery = state;
+  const state = view.galleries.get(car.id) || {filter:"all",index:0};
+  view.galleries.set(car.id,state);
   let visible = [];
   function slidesFor(filter) {
     if (filter==="review") return slides.review;
