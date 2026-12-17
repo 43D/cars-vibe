@@ -1,0 +1,48 @@
+{
+  "format": "catalogo-carros-votes",
+  "schemaVersion": 1,
+  "scope": "individual",
+  "exportedAt": "2026-12-17T13:47:22.282Z",
+  "exportedBy": "e53e131c-fb8b-4f64-9bb7-95953edb73a9",
+  "catalog": {
+    "id": "catalogo-carros",
+    "carCount": 1899,
+    "schemaVersion": "1.0.0"
+  },
+  "voters": [
+    {
+      "uid": "e53e131c-fb8b-4f64-9bb7-95953edb73a9",
+      "name": "43d",
+      "nameUpdatedAt": "2026-12-17T08:43:34.266Z",
+      "votes": [
+        {
+          "carId": "acura-cl-type-s",
+          "decision": "cleared",
+          "updatedAt": "2026-12-17T09:21:13.193Z"
+        },
+        {
+          "carId": "delorean-alpha5-projeto",
+          "decision": "approved",
+          "updatedAt": "2026-12-17T09:29:21.534Z"
+        },
+        {
+          "carId": "delorean-dmc-12",
+          "decision": "approved",
+          "updatedAt": "2026-12-17T09:29:22.683Z"
+        },
+        {
+          "carId": "nissan-skyline-gt-r-kpgc10-hakosuka",
+          "decision": "cleared",
+          "updatedAt": "2026-12-17T09:00:32.378Z"
+        }
+      ]
+    }
+  ],
+  "uid": "e53e131c-fb8b-4f64-9bb7-95953edb73a9",
+  "versionUid": 1797515242282,
+  "manifestEntry": {
+    "uid": "e53e131c-fb8b-4f64-9bb7-95953edb73a9",
+    "versionUid": 1797515242282,
+    "file": "e53e131c-fb8b-4f64-9bb7-95953edb73a9.json"
+  }
+}
