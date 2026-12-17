@@ -12,6 +12,7 @@ const SYNC_CONCURRENCY = 4;
 const SYNC_TIMEOUT_MS = 20000;
 const STORAGE = {
   uid: "catalogo_carros.uid.v1",
+  cartinhas: "catalogo_carros.cartinhas.auto.v1.",
   votes: "catalogo_carros.votes.v1"
 };
 const VOTE_FORMAT = "catalogo-carros-votes";
@@ -211,6 +212,25 @@ style.textContent = `
   .vote-tally{display:flex;gap:7px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap;justify-content:flex-end;min-width:50px}
   .vote-tally span{font-weight:650}
   .model-detail{border-top:1px solid var(--border);padding:14px;background:#161e26;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(260px,.9fr);gap:16px}
+  .cartinhas{grid-column:1/-1;min-width:0;border-top:1px solid var(--border);padding-top:10px}
+  .cartinhas-toggle{width:100%;padding:10px 12px;font-size:14px;gap:9px}
+  .cartinhas-toggle svg{color:var(--accent)}
+  .cartinhas-toggle::after{content:"";width:8px;height:8px;border:solid currentColor;border-width:0 2px 2px 0;margin:-4px 4px 0 auto;transform:rotate(45deg)}
+  .cartinhas-toggle[aria-expanded=true]::after{transform:rotate(225deg);margin-top:4px}
+  .cartinhas-toggle[aria-expanded=true]{background:var(--accent-dark);border-color:#4f9697;color:var(--accent)}
+  .cartinhas-list{display:flex;gap:18px;overflow-x:auto;scroll-snap-type:x proximity;scroll-padding:8px;padding:20px 8px 14px;scrollbar-width:thin;scrollbar-color:#537b84 transparent}
+  .cartinha{flex:0 0 225px;height:350px;position:relative;isolation:isolate;overflow:hidden;scroll-snap-align:center;background:linear-gradient(160deg,#edf1f4,#9daebc);border-radius:14px;box-shadow:0 5px 12px #0005;--rim:#c2d1db}
+  .cartinha:first-child{margin-left:auto}
+  .cartinha:last-child{margin-right:auto}
+  .cartinha:nth-child(2){--rim:#65ece3}
+  .cartinha:nth-child(3){--rim:#ffce7e}
+  .cartinha::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 2px var(--rim),inset 0 0 0 4px #07101733,inset 0 -15px 35px #040b1433;pointer-events:none}
+  .cartinha img{display:block;position:absolute;max-width:none;pointer-events:none}
+  .cartinha::before{content:"";position:absolute;inset:-18px;background-image:var(--photo);background-position:inherit;background-size:cover;filter:blur(16px) brightness(.86)}
+  .cartinha-photo{left:50%;top:50%;height:auto;mask-image:linear-gradient(transparent,#000 15%,#000 85%,transparent)}
+  .cartinha:focus-visible,.cartinha:hover{outline:2px solid var(--rim);outline-offset:3px}
+  .cartinhas-status{width:100%;text-align:center;color:var(--sub);padding:12px;align-self:center}
+  .cartinhas-status button{margin-left:8px}
   .gallery{min-width:0}
   .gallery-tabs{padding:0 0 8px;display:flex;align-items:center;gap:5px;flex-wrap:wrap}
   .gallery-tabs button{border:1px solid var(--border);background:var(--surface);color:var(--sub);padding:6px 8px;border-radius:7px;font-size:12px;white-space:nowrap}
@@ -270,6 +290,8 @@ style.textContent = `
   .dialog-head p{font-size:13px;color:var(--sub);margin-top:5px}
   .dialog-content{padding:17px 22px;max-height:65vh;overflow-y:auto}
   .dialog-content label{font-weight:650;display:block;margin-bottom:7px}
+  .dialog-content .cartinhas-pref{display:flex;align-items:center;gap:10px;margin:16px 0 0;padding-top:15px;border-top:1px solid var(--border);cursor:pointer}
+  .cartinhas-pref input{accent-color:var(--accent);width:18px;height:18px;flex:none;margin:0;cursor:pointer}
   .dialog-content input[type=text]{background:#141d26;border:1px solid #4b5d6c;padding:10px 12px;color:var(--text);border-radius:8px;width:100%;min-height:40px}
   .dialog-actions{padding:13px 22px 20px;display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
   .dialog-actions .dialog-fill{flex:1}
@@ -346,7 +368,8 @@ style.textContent = `
     .vote-area{grid-column:2;grid-row:1 / span 2;align-self:stretch;flex-direction:column;justify-content:center;gap:5px;padding-left:8px}
     .vote-button{min-height:34px;padding:6px 9px;min-width:34px}
     .vote-tally{justify-content:center;min-width:0}
-    .model-detail{grid-template-columns:1fr;padding:9px;gap:10px}
+    .model-detail{grid-template-columns:minmax(0,1fr);padding:9px;gap:10px}
+    .cartinhas-list{gap:12px}
     .image-frame{height:210px}
     .gallery-tabs{gap:4px}
     .gallery-tabs button{font-size:11px;padding:5px 6px}
@@ -391,6 +414,7 @@ function svgIcon(name, size = 16) {
     upload: ["M12 17V5m-5 5 5-5 5 5", "M4 16v4h16v-4"],
     chart: ["M4 20h16M6 17V9m6 8V4m6 13v-6"],
     user: ["M20 21v-2a5 5 0 0 0-5-5H9a5 5 0 0 0-5 5v2", "M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"],
+    cards: ["M8 8a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2z","M5 17 2 5a2 2 0 0 1 1.5-2.4L13 1","m14.5 11 2.5 3-2.5 3-2.5-3z"],
     refresh: ["M20 7v5h-5M4 17v-5h5", "M6.2 8a7 7 0 0 1 11.5-2.5L20 12M4 12l2.3 6.5A7 7 0 0 0 17.8 16"]
   };
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -442,6 +466,14 @@ let activeUid = storageGet(STORAGE.uid);
 if (!validUid(activeUid)) {
   activeUid = uuid();
   storageSet(STORAGE.uid, activeUid);
+}
+const cartinhasKey = STORAGE.cartinhas + activeUid;
+let autoCartinhas = storageGet(cartinhasKey) === "true";
+
+function applyCartinhasPreference(enabled) {
+  if (autoCartinhas === enabled) return;
+  autoCartinhas = enabled;
+  for (const node of modelNodes.values()) node.setCartinhasOpen?.(enabled);
 }
 
 let catalogue = null;
@@ -870,7 +902,7 @@ function openProfile(firstVisit = false, edit = false) {
   if (profileDialog?.open) return;
   const initial = currentVoter();
   const { dialog, content, footer } = createDialog(
-    initial.name ? "Sua identificação" : "Identifique-se para votar",
+    initial.name ? "Seu perfil" : "Identifique-se para votar",
     initial.name ? "Seu UID permanece o mesmo, mesmo se você editar seu nome." : "Informe um nome para que seus votos possam ser atribuídos a você ao importar os arquivos."
   );
   profileDialog = dialog;
@@ -878,11 +910,22 @@ function openProfile(firstVisit = false, edit = false) {
   const label = el("label", { for: "catalog-profile-name" }, "Nome ou apelido");
   const input = el("input", { id: "catalog-profile-name", type: "text", maxlength: 100, autocomplete: "nickname", required: true, placeholder: "Ex.: Allan" });
   input.value = initial.name;
+  const auto = el("input", { id: "catalog-auto-cartinhas", type: "checkbox", checked: autoCartinhas });
   form.append(label, input, el("p", { class: "identity-caption" }, "A identificação fica neste navegador. Seu UID será incluído nos arquivos exportados."),
-    el("span", { class: "uid-display" }, "UID: " + activeUid));
+    el("span", { class: "uid-display" }, "UID: " + activeUid),
+    el("label", { class: "cartinhas-pref" }, auto, "Abrir Cartinhas automaticamente ao ver um modelo"));
   content.append(form);
-  const cancel = btn(initial.name ? "Cancelar" : "Explorar sem votar", () => { pendingVote = null; dialog.close(); }, { class: "button subtle" });
-  const save = el("button", { class: "button primary", type: "submit", form: form.id }, initial.name ? "Salvar nome" : "Começar a votar");
+  function savePreference() {
+    if (auto.checked === autoCartinhas) return true;
+    applyCartinhasPreference(auto.checked);
+    return storageSet(cartinhasKey, String(auto.checked));
+  }
+  const cancel = btn(initial.name ? "Cancelar" : "Explorar sem votar", () => {
+    if (!initial.name && !savePreference()) updateWarning();
+    pendingVote = null;
+    dialog.close();
+  }, { class: "button subtle" });
+  const save = el("button", { class: "button primary", type: "submit", form: form.id }, initial.name ? "Salvar perfil" : "Começar a votar");
   footer.append(cancel, save);
   form.addEventListener("submit", e => {
     e.preventDefault();
@@ -891,11 +934,14 @@ function openProfile(firstVisit = false, edit = false) {
     input.setCustomValidity("");
     readDisk();
     const person = currentVoter();
-    person.name = name;
-    person.nameUpdatedAt = new Date(Math.max(Date.now(), Date.parse(person.nameUpdatedAt) + 1)).toISOString();
-    const saved = persist();
+    if (person.name !== name) {
+      person.name = name;
+      person.nameUpdatedAt = new Date(Math.max(Date.now(), Date.parse(person.nameUpdatedAt) + 1)).toISOString();
+    }
+    const preferenceSaved = savePreference();
+    const saved = persist() && preferenceSaved;
     recompute(); dialog.close(); refreshUI({ force: true });
-    toast(saved ? "Identificação salva." : "Identificação salva apenas nesta sessão.", saved ? "" : "error");
+    toast(saved ? "Perfil salvo." : "Algumas alterações só valem nesta sessão.", saved ? "" : "error");
     const continuation = pendingVote; pendingVote = null;
     if (continuation) vote(continuation.carId, continuation.target);
   });
@@ -995,7 +1041,7 @@ function buildShell() {
     el("div", { class: "mark", "aria-hidden":"true" }, "CA"),
     el("div", {}, el("h1", {}, "Catálogo automotivo"), el("p", {}, `${fmt(brands.length)} marcas · ${fmt(carById.size)} modelos`))
   );
-  headerProfile = btn("", () => openProfile(false,true), { class: "button profile-button", title: "Editar identificação" });
+  headerProfile = btn("", () => openProfile(false,true), { class: "button profile-button", title: "Editar perfil e preferências" });
   syncButton=btn([svgIcon("refresh"),"Atualizar"],()=>void syncRemoteVotes({manual:true}),{class:"button sync-button",title:"Buscar versões novas em data/data.json"});
   const actions = el("div", { class: "header-actions" },
     headerProfile,
@@ -1383,6 +1429,7 @@ function syncOpenDetails() {
       node.detail.remove();
       node.detail = null;
       node.detailVote = null;
+      node.setCartinhasOpen = null;
       node.card.classList.remove("open");
       node.titleButton.setAttribute("aria-expanded","false");
     }
@@ -1626,6 +1673,131 @@ function fillModelVotes(target, car) {
     target.append(details);
   }
 }
+// O zoom é relativo à largura da carta. O ponto (x, y), em % da foto,
+// fica no centro. A camada de fundo estende as cores das fotos horizontais.
+function cartinhaLink(car, entry, position) {
+  const limit = (value, min, max, fallback) =>
+    Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+  const zoom = limit(entry.zoom, 1, 5, 1);
+  const edge = 50 / zoom;
+  const x = limit(entry.x, edge, 100 - edge, 50);
+  const y = limit(entry.y, 0, 100, 50);
+  const label = `${car.brand} ${car.model} · Cartinha ${position}`;
+  const link = el("a", {class:"cartinha", href:entry.url, target:"_blank", rel:"noopener noreferrer",
+    style:{backgroundPosition:`${x}% ${y}%`},
+    "aria-label":`Abrir foto de ${label} em nova aba`},
+    el("img", {src:entry.url, referrerpolicy:"no-referrer", decoding:"async", class:"cartinha-photo", alt:label, style:{
+      width:`${zoom * 100}%`, transform:`translate(-${x}%, -${y}%)`
+    }}));
+  link.style.setProperty("--photo", `url(${JSON.stringify(entry.url)})`);
+  return link;
+}
+
+// Em modelos sem uma foto confiável no catálogo original, consulta apenas
+// o artigo indicado no JSON. Não aceita arquivos de outros servidores.
+async function articlePhoto({article, fileContains}) {
+  const params = new URLSearchParams({
+    origin:"*", action:"query", format:"json", formatversion:"2", redirects:"1", titles:article
+  });
+  if (fileContains) {
+    params.set("generator","images");
+    params.set("gimlimit","50");
+    params.set("prop","imageinfo");
+    params.set("iiprop","url");
+    params.set("iiurlwidth","960");
+  } else {
+    params.set("prop","pageimages");
+    params.set("pithumbsize","960");
+  }
+  try {
+    const response = await fetch("https://en.wikipedia.org/w/api.php?" + params, {
+      referrerPolicy:"no-referrer", signal:AbortSignal.timeout(4500)
+    });
+    if (!response.ok) return null;
+    const pages = asArray((await response.json()).query?.pages);
+    const compact = s => normalize(s).replace(/[^a-z0-9]/g,"");
+    const photo = fileContains ? pages.find(p => {
+      const name = normalize(p.title);
+      return /\.jpe?g$/.test(name) && compact(name).includes(compact(fileContains))
+        && !/interior|engine|logo|badge|rear|back|heck|dashboard|wheel|replica|diagram/.test(name);
+    })?.imageinfo?.[0]?.thumburl : pages[0]?.thumbnail?.source;
+    if (safeURL(photo) && ["https://upload.wikimedia.org", "https://thumb.wikimedia.org"].includes(new URL(photo).origin)) {
+      return loadCartinha({url:photo, category:"original", x:50, y:50, zoom:1});
+    }
+  } catch { /* Sem conexão ou sem foto. Usar o link direto do catálogo. */ }
+  return null;
+}
+
+function loadCartinha(entry) {
+  return new Promise(resolve => {
+    const photo = new Image();
+    const timer = setTimeout(() => finish(null), PRELOAD_TIMEOUT_MS);
+    function finish(result) {
+      clearTimeout(timer);
+      photo.onload = photo.onerror = null;
+      resolve(result);
+    }
+    photo.referrerPolicy = "no-referrer";
+    photo.onload = () => finish(photo.naturalWidth > 1 && photo.naturalHeight > 1 ? entry : null);
+    photo.onerror = () => finish(null);
+    photo.src = entry.url;
+  });
+}
+
+function buildCartinhas(node) {
+  const {car} = node;
+  const list = el("div", {class:"cartinhas-list", id:"cartinhas-" + car.id, hidden:true, "aria-live":"polite"});
+  const toggle = btn([svgIcon("cards", 19), "Cartinhas"], () => setOpen(list.hidden), {
+    class:"button cartinhas-toggle", "aria-expanded":"false", "aria-controls":list.id
+  });
+
+  // Só consulta fotos ao abrir. Uma URL repetida precisa de um único teste.
+  async function populate() {
+    list.replaceChildren(el("p", {class:"cartinhas-status"}, "Carregando cartinhas…"));
+    const tested = new Map();
+    async function available(entries) {
+      const photos = [];
+      for (const item of asArray(entries)) {
+        const url = safeURL(item?.url);
+        if (!url || item.imageType === "render_or_illustration") continue;
+        const source = item.wikipedia ? JSON.stringify([url, item.wikipedia]) : url;
+        if (!tested.has(source)) {
+          const load = () => loadCartinha({...item, url});
+          tested.set(source, item.wikipedia
+            ? articlePhoto(item.wikipedia).then(photo => photo || load())
+            : load());
+        }
+        // Uma mesma foto pode ter recortes diferentes em duas posições.
+        photos.push(tested.get(source).then(photo => photo?.url === url ? {...item, url} : photo));
+        if (photos.length === 3) break;
+      }
+      return (await Promise.all(photos)).filter(Boolean);
+    }
+    let cards = await available(car.cartinhas);
+    // Também aceita o catálogo anterior e recupera uma foto original se o servidor falhar.
+    if (!cards.length || (cards[0].category && cards[0].category !== "original")) {
+      const originals = await available(car.images);
+      cards = cards.length ? [...originals.slice(0,1), ...cards] : originals;
+    }
+    if (!cards.length) {
+      list.replaceChildren(el("div", {class:"cartinhas-status"}, "Fotos indisponíveis.",
+        btn("Tentar novamente", populate, {class:"button small"})));
+      return;
+    }
+    while (cards.length < 3) cards.push(cards[cards.length - 1]);
+    list.replaceChildren(...cards.map((entry, index) => cartinhaLink(car, entry, index + 1)));
+  }
+
+  function setOpen(open) {
+    list.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    if (open && !list.hasChildNodes()) void populate();
+  }
+  node.setCartinhasOpen = setOpen;
+  setOpen(autoCartinhas);
+  return el("section", {class:"cartinhas", "aria-label":`Cartinhas de ${car.model}`}, toggle, list);
+}
+
 function buildDetail(node) {
   const car=node.car;
   const gallery=buildGallery(car);
@@ -1658,7 +1830,7 @@ function buildDetail(node) {
     refs.append(group);
   }
   const side=el("div",{class:"detail-side"},facts,voteDetails,refs);
-  const detail=el("div",{class:"model-detail"},gallery.root,side);
+  const detail=el("div",{class:"model-detail"},gallery.root,side,buildCartinhas(node));
   return detail;
 }
 
@@ -1811,6 +1983,10 @@ async function init() {
     if(!currentVoter().name)openProfile(true);
     void syncRemoteVotes();
     window.addEventListener("storage",event=>{
+      if (event.key === cartinhasKey) {
+        applyCartinhasPreference(event.newValue === "true");
+        return;
+      }
       if(event.key!==STORAGE.votes||!event.newValue)return;
       try {
         const payload=JSON.parse(event.newValue);
